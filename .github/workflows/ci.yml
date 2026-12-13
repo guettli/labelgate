@@ -1,0 +1,62 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    name: Lint and hooks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          # betterleaks scans the whole history.
+          fetch-depth: 0
+      # Installs the tools pinned in mise.toml.
+      - uses: jdx/mise-action@v5
+      - name: prek hooks
+        # The unit tests run in the test job, with coverage.
+        run: SKIP=go-test,betterleaks prek run --all-files --show-diff-on-failure
+      - name: Secrets in the git history
+        run: betterleaks git --redact --no-banner
+      - name: Known vulnerabilities
+        run: task vuln
+
+  test:
+    name: Tests against real Loki and Prometheus, with coverage
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      # Also installs Loki 4 and Prometheus for the integration tests.
+      - uses: jdx/mise-action@v5
+      - name: Unit and integration tests, coverage gate
+        run: task coverage
+      - name: Coverage summary
+        if: always()
+        run: |
+          if [ -f coverage.out ]; then
+            {
+              echo '### Coverage'
+              echo '```'
+              go tool cover -func=coverage.out | tail -1
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: coverage
+          path: coverage.out
+          if-no-files-found: ignore
