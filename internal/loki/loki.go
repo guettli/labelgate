@@ -10,6 +10,7 @@ package loki
 import (
 	"net/http"
 	"net/url"
+	"strings"
 
 	"github.com/guettli/labelgate/internal/policy"
 	"github.com/guettli/labelgate/internal/upstream"
@@ -56,11 +57,21 @@ type Handler struct {
 	tenants []string
 	label   string
 	access  AccessFunc
+	// tenantPerValue: a restricted user's values are tenant names.
+	tenantPerValue bool
 }
 
 // New returns a Handler. tenants is tenant split on "|".
 func New(proxy http.Handler, tenant string, tenants []string, label string, access AccessFunc) *Handler {
 	return &Handler{proxy: proxy, tenant: tenant, tenants: tenants, label: label, access: access}
+}
+
+// TenantPerValue makes the handler send a restricted user's label values as
+// the tenants (X-Scope-OrgID "a|b") instead of a label policy. Admins get
+// the configured tenant.
+func (h *Handler) TenantPerValue(on bool) *Handler {
+	h.tenantPerValue = on
+	return h
 }
 
 // Register adds the routes to mux.
@@ -87,7 +98,15 @@ func (h *Handler) serveData(w http.ResponseWriter, r *http.Request) {
 	}
 	hdr := http.Header{}
 	hdr.Set(TenantHeader, h.tenant)
-	if !a.Admin {
+	switch {
+	case a.Admin:
+	case h.tenantPerValue:
+		if len(a.Values) == 0 {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		hdr.Set(TenantHeader, strings.Join(a.Values, "|"))
+	default:
 		values, err := PolicyHeaderValues(h.tenants, h.label, a)
 		if err != nil {
 			http.Error(w, "forbidden", http.StatusForbidden)

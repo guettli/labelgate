@@ -24,6 +24,16 @@ import (
 // startGateway runs labelgate in front of the given upstreams.
 func startGateway(t *testing.T, iss *testoidc.Issuer, lokiURL, lokiTenant, promURL, promTenant string) string {
 	t.Helper()
+	return startGatewayWith(t, iss, `
+loki: {url: "`+lokiURL+`", tenant: "`+lokiTenant+`"}
+prometheus: {url: "`+promURL+`", tenant: "`+promTenant+`"}
+`)
+}
+
+// startGatewayWith runs labelgate with the test policy and the given
+// upstream configuration.
+func startGatewayWith(t *testing.T, iss *testoidc.Issuer, upstreams string) string {
+	t.Helper()
 	cfg, err := config.Parse([]byte(`
 auth: {issuer: "` + iss.URL + `", audience: ` + testoidc.Audience + `}
 policy:
@@ -32,9 +42,7 @@ policy:
     team-a: [a]
     team-b: [b]
   admin_groups: [platform]
-loki: {url: "` + lokiURL + `", tenant: "` + lokiTenant + `"}
-prometheus: {url: "` + promURL + `", tenant: "` + promTenant + `"}
-`))
+` + upstreams))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -209,8 +217,13 @@ func TestLoki(t *testing.T) {
 		for _, p := range []string{"/loki/api/v1/index/volume", "/loki/api/v1/index/volume_range"} {
 			// volume_range occasionally answers empty right after the
 			// push; wait until the admin sees all three systems.
+			polls := 0
 			waitForPoll(t, func(poll string) bool {
-				return len(volumeSystems(t, admin, p, with(rng, "query", poll, "targetLabels", "system"))) == 3
+				got := volumeSystems(t, admin, p, with(rng, "query", poll, "targetLabels", "system"))
+				if polls++; polls%20 == 0 {
+					t.Logf("%s: admin still sees %v", p, got)
+				}
+				return len(got) == 3
 			})
 			if got := vol(alice, p); !slices.Equal(got, []string{"a"}) {
 				t.Errorf("%s alice: %v", p, got)
@@ -341,14 +354,14 @@ func volumeSystems(t *testing.T, c client, path string, q url.Values) []string {
 	return slices.Compact(out)
 }
 
-// waitFor polls cond for up to 30 seconds. Some Loki endpoints answer
+// waitFor polls cond for up to 60 seconds. Some Loki endpoints answer
 // empty for a moment right after a push.
 func waitFor(t *testing.T, cond func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(30 * time.Second)
+	deadline := time.Now().Add(60 * time.Second)
 	for !cond() {
 		if time.Now().After(deadline) {
-			t.Fatal("condition not met within 30s")
+			t.Fatal("condition not met within 60s")
 		}
 		time.Sleep(500 * time.Millisecond)
 	}

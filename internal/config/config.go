@@ -5,9 +5,11 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -140,6 +142,14 @@ type Upstream struct {
 	Tenant string `yaml:"tenant"`
 	// Label overrides Policy.Label for this upstream.
 	Label string `yaml:"label"`
+	// TenantPerValue separates groups by tenant instead of by label: a
+	// restricted user's label values are sent as the tenants to read
+	// (X-Scope-OrgID "a|b"), and nothing is filtered by label. Tenant
+	// stays the admins' tenant list. Only for backends that keep tenants
+	// apart: Loki (with querier.multi_tenant_queries_enabled) and Mimir or
+	// Cortex (with tenant federation). Prometheus and Thanos ignore the
+	// header, so there every user would read everything.
+	TenantPerValue bool `yaml:"tenant_per_value"`
 	// TLS configures the connection to the upstream (CA, client cert).
 	TLS *ClientTLS `yaml:"tls"`
 	// BearerTokenFile, if set, is read at start and sent as
@@ -274,6 +284,31 @@ func (c *Config) Validate() error {
 		}
 	}
 
+	for name, u := range map[string]*Upstream{"loki": c.Loki, "prometheus": c.Prometheus} {
+		if u == nil || !u.TenantPerValue {
+			continue
+		}
+		if u.Tenant == "" {
+			add("%s: tenant_per_value needs tenant, the admins' tenants", name)
+		}
+		adminTenants := map[string]bool{}
+		for _, t := range strings.Split(u.Tenant, "|") {
+			adminTenants[t] = true
+			if !validTenantID(t) {
+				add("%s: tenant %q is not a valid tenant ID", name, t)
+			}
+		}
+		for _, g := range slices.Sorted(maps.Keys(c.Policy.Groups)) {
+			for _, v := range c.Policy.Groups[g] {
+				switch {
+				case !validTenantID(v):
+					add("%s: tenant_per_value: policy.groups.%s: %q is not a valid tenant ID", name, g, v)
+				case !adminTenants[v]:
+					add("%s: tenant_per_value: policy.groups.%s: tenant %q is not in tenant, so admins cannot read it", name, g, v)
+				}
+			}
+		}
+	}
 	if c.Loki == nil && c.Prometheus == nil {
 		add("configure at least one of loki and prometheus")
 	}
@@ -319,6 +354,14 @@ func validateUpstream(name string, u *Upstream, tenantRequired bool) []error {
 		add("timeout must not be negative")
 	}
 	return errs
+}
+
+// tenantIDRE is the tenant ID syntax of Loki and Mimir: at most 150 of
+// these characters, and not "." or "..".
+var tenantIDRE = regexp.MustCompile(`^[a-zA-Z0-9!._*'()-]{1,150}$`)
+
+func validTenantID(t string) bool {
+	return tenantIDRE.MatchString(t) && t != "." && t != ".."
 }
 
 // Tenants splits an X-Scope-OrgID value on "|" as Loki and Mimir do, and

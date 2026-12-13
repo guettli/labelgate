@@ -91,6 +91,8 @@ type Handler struct {
 	label         string
 	access        AccessFunc
 	maxQueryBytes int
+	// tenantPerValue: a restricted user's values are tenant names.
+	tenantPerValue bool
 	// parsing limits concurrent PromQL parsing, which is CPU-bound and
 	// superlinear in the query size, to the number of CPUs.
 	parsing chan struct{}
@@ -107,6 +109,21 @@ func New(proxy *upstream.Proxy, tenant, label string, maxQueryBytes int, access 
 		maxQueryBytes: maxQueryBytes,
 		parsing:       make(chan struct{}, runtime.GOMAXPROCS(0)),
 	}
+}
+
+// TenantPerValue makes the handler send a restricted user's label values as
+// the tenants (X-Scope-OrgID "a|b", Mimir tenant federation) instead of
+// rewriting the query. Admins get the configured tenant. Only for backends
+// that separate tenants: Prometheus and Thanos ignore the header.
+func (h *Handler) TenantPerValue(on bool) *Handler {
+	h.tenantPerValue = on
+	return h
+}
+
+// restrictedByTenant reports whether a is restricted by tenant rather than
+// by a label matcher.
+func (h *Handler) restrictedByTenant(a policy.Access) bool {
+	return h.tenantPerValue && !a.Admin
 }
 
 // Register adds the routes to mux.
@@ -126,6 +143,14 @@ func (h *Handler) headers() http.Header {
 		hdr.Set(TenantHeader, h.tenant)
 	}
 	return hdr
+}
+
+// headersFor returns the upstream headers for a user with access a.
+func (h *Handler) headersFor(a policy.Access) http.Header {
+	if h.restrictedByTenant(a) {
+		return http.Header{TenantHeader: {strings.Join(a.Values, "|")}}
+	}
+	return h.headers()
 }
 
 func (h *Handler) serveInfo(w http.ResponseWriter, r *http.Request) {
@@ -151,7 +176,11 @@ func (h *Handler) serve(rt route) http.HandlerFunc {
 		}
 		var enforcer *injectproxy.PromQLEnforcer
 		var matcher *labels.Matcher
-		if !a.Admin {
+		if h.restrictedByTenant(a) && len(a.Values) == 0 {
+			apiError(w, http.StatusForbidden, "forbidden")
+			return
+		}
+		if !a.Admin && !h.restrictedByTenant(a) {
 			m, err := a.Matcher(h.label)
 			if err != nil {
 				apiError(w, http.StatusForbidden, "forbidden")
@@ -181,7 +210,7 @@ func (h *Handler) serve(rt route) http.HandlerFunc {
 		r.URL.Path = strings.TrimPrefix(r.URL.Path, Prefix)
 		r.URL.RawPath = ""
 		encoded := out.Encode()
-		hdr := h.headers()
+		hdr := h.headersFor(a)
 		if r.Method == http.MethodPost {
 			r.URL.RawQuery = ""
 			r.ContentLength = int64(len(encoded))

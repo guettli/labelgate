@@ -147,6 +147,35 @@ application. Whoever can write data can label it as another group, so the
 write path needs its own access control. Data without the label is visible
 only to admins.
 
+### Separating by tenant instead
+
+With `tenant_per_value: true` on an upstream, the policy values are tenant
+names: each system writes to its own tenant, and labelgate sends a
+restricted user's values as the tenants to read (`X-Scope-OrgID: a|b`)
+instead of a label filter. Admins read the upstream's `tenant` list.
+
+```yaml
+loki:
+  url: https://loki-gateway.loki.svc:3100
+  tenant: "system-a|system-b|system-c"   # what admins read
+  tenant_per_value: true
+```
+
+Tenants keep the data apart in storage, limits and caches, so this is the
+stronger separation, and it does not depend on a label being set by a
+trusted component. It needs multi-tenant queries in the backend: Loki with
+`querier.multi_tenant_queries_enabled: true`, Mimir with
+`tenant_federation.enabled: true`. **Prometheus and Thanos ignore the tenant
+header; with `tenant_per_value` every user would read everything there.**
+labelgate logs a warning at start when it is set for metrics.
+
+Policy values must be valid tenant IDs (at most 150 of `a-z A-Z 0-9 ! - _ .
+* ' ( )`, not `.` or `..`), and each must be in the upstream's `tenant`,
+so admins can read it; labelgate refuses to start otherwise. Loki and Mimir
+add a `__tenant_id__` label to results only when more than one tenant is
+read, so a user with one tenant sees results without it, and a user with
+several sees it on every series.
+
 ## Why not lgtm-lbac-proxy?
 
 [lgtm-lbac-proxy](https://github.com/kaiko-ai/lgtm-lbac-proxy) (and its
