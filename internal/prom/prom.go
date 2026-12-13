@@ -86,7 +86,7 @@ type AccessFunc func(r *http.Request) (policy.Access, bool)
 
 // Handler serves the metrics routes.
 type Handler struct {
-	proxy         http.Handler
+	proxy         *upstream.Proxy
 	tenant        string
 	label         string
 	access        AccessFunc
@@ -101,7 +101,7 @@ const MaxNesting = 64
 
 // New returns a Handler. tenant may be empty. Queries and selectors longer
 // than maxQueryBytes are refused before they are parsed.
-func New(proxy http.Handler, tenant, label string, maxQueryBytes int, access AccessFunc) *Handler {
+func New(proxy *upstream.Proxy, tenant, label string, maxQueryBytes int, access AccessFunc) *Handler {
 	return &Handler{
 		proxy: proxy, tenant: tenant, label: label, access: access,
 		maxQueryBytes: maxQueryBytes,

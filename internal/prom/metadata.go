@@ -4,12 +4,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
-	"net/http/httptest"
 	"net/url"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/guettli/labelgate/internal/upstream"
 )
@@ -27,11 +28,23 @@ const metadataPath = "/api/v1/metadata"
 // memory to filter them.
 const maxMetadataBytes = 64 << 20
 
-// familySuffixes are the suffixes a series name may add to its metric
-// family name: http_request_duration_seconds is the family of
-// http_request_duration_seconds_bucket, OpenMetrics counter foo the family
-// of foo_total.
-var familySuffixes = []string{"", "_total", "_created", "_bucket", "_count", "_sum", "_gcount", "_gsum", "_info"}
+// seriesSuffixes are the series names a metric family of each type may
+// have besides its own name: histogram http_request_duration_seconds has
+// the series http_request_duration_seconds_bucket, OpenMetrics counter foo
+// has foo_total. A suffix only counts for a type that has it, so a visible
+// gauge foo_count does not reveal an unrelated metric foo.
+var seriesSuffixes = map[string][]string{
+	"counter":        {"_total", "_created"},
+	"histogram":      {"_bucket", "_count", "_sum", "_created"},
+	"gaugehistogram": {"_bucket", "_gcount", "_gsum", "_created"},
+	"summary":        {"_count", "_sum", "_created"},
+	"info":           {"_info"},
+}
+
+// metadataLookback is the time range searched for the metric names a user
+// can see. Backends keep metadata of active targets only, so an hour is
+// enough, and it is cheaper than searching all retention.
+const metadataLookback = time.Hour
 
 type metadataEntry struct {
 	Type string `json:"type"`
@@ -61,6 +74,8 @@ func (h *Handler) serveMetadata(w http.ResponseWriter, r *http.Request) {
 		r.URL.Path = metadataPath
 		r.URL.RawPath = ""
 		r.URL.RawQuery = params.Encode()
+		r.Body = http.NoBody
+		r.ContentLength = 0
 		h.proxy.ServeHTTP(w, upstream.WithHeaders(r, h.headers()))
 		return
 	}
@@ -78,9 +93,15 @@ func (h *Handler) serveMetadata(w http.ResponseWriter, r *http.Request) {
 	var names struct {
 		Data []string `json:"data"`
 	}
-	sel := url.Values{"match[]": {"{" + matcher.String() + "}"}}
+	// Only a start: with end=now, Mimir 3.2 sometimes answers with no
+	// names for recent data.
+	sel := url.Values{
+		"match[]": {"{" + matcher.String() + "}"},
+		"start":   {strconv.FormatInt(time.Now().Add(-metadataLookback).Unix(), 10)},
+	}
 	if err := h.get(r, "/api/v1/label/__name__/values", sel, &names); err != nil {
-		apiError(w, http.StatusBadGateway, err.Error())
+		slog.ErrorContext(r.Context(), "metadata: metric names", "error", err)
+		apiError(w, http.StatusBadGateway, "upstream error")
 		return
 	}
 	// The limit applies to the filtered result, so it is not sent.
@@ -91,55 +112,76 @@ func (h *Handler) serveMetadata(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	var md struct {
-		Data map[string][]metadataEntry `json:"data"`
+		Data     map[string][]metadataEntry `json:"data"`
+		Warnings []string                   `json:"warnings,omitempty"`
+		Infos    []string                   `json:"infos,omitempty"`
 	}
 	if err := h.get(r, metadataPath, upstreamParams, &md); err != nil {
-		apiError(w, http.StatusBadGateway, err.Error())
+		slog.ErrorContext(r.Context(), "metadata", "error", err)
+		apiError(w, http.StatusBadGateway, "upstream error")
 		return
 	}
 
 	out := filterMetadata(md.Data, names.Data, limit)
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]any{"status": "success", "data": out})
+	_ = json.NewEncoder(w).Encode(struct {
+		Status   string                     `json:"status"`
+		Data     map[string][]metadataEntry `json:"data"`
+		Warnings []string                   `json:"warnings,omitempty"`
+		Infos    []string                   `json:"infos,omitempty"`
+	}{"success", out, md.Warnings, md.Infos})
 }
 
-// filterMetadata keeps the metric families that have a series among
-// visible, and at most limit of them (all if limit <= 0), by name.
+// filterMetadata keeps the metadata entries of the metric families that
+// have a series among visible: the family name itself, or a series name
+// that the entry's type has (see seriesSuffixes). Like Prometheus, it
+// returns at most limit families, none for limit 0 and all for a negative
+// limit. Families are taken in name order.
 func filterMetadata(md map[string][]metadataEntry, visible []string, limit int) map[string][]metadataEntry {
 	seen := make(map[string]bool, len(visible))
 	for _, n := range visible {
 		seen[n] = true
 	}
-	families := make([]string, 0, len(md))
-	for family := range md {
-		for _, s := range familySuffixes {
-			if seen[family+s] {
-				families = append(families, family)
-				break
+	kept := map[string][]metadataEntry{}
+	for family, entries := range md {
+		for _, e := range entries {
+			if entryVisible(family, e.Type, seen) {
+				kept[family] = append(kept[family], e)
 			}
 		}
 	}
+	families := make([]string, 0, len(kept))
+	for f := range kept {
+		families = append(families, f)
+	}
 	slices.Sort(families)
-	if limit > 0 && len(families) > limit {
-		families = families[:limit]
+	if limit >= 0 && len(families) > limit {
+		for _, f := range families[limit:] {
+			delete(kept, f)
+		}
 	}
-	out := make(map[string][]metadataEntry, len(families))
-	for _, f := range families {
-		out[f] = md[f]
+	return kept
+}
+
+func entryVisible(family, typ string, seen map[string]bool) bool {
+	if seen[family] {
+		return true
 	}
-	return out
+	for _, s := range seriesSuffixes[typ] {
+		if seen[family+s] {
+			return true
+		}
+	}
+	return false
 }
 
 // get sends a GET request with the upstream's headers and decodes a
 // successful JSON response into v.
 func (h *Handler) get(r *http.Request, path string, params url.Values, v any) error {
-	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, "http://upstream"+path+"?"+params.Encode(), nil)
+	res, err := h.proxy.Get(r.Context(), path, params, h.headers())
 	if err != nil {
 		return err
 	}
-	rec := httptest.NewRecorder()
-	h.proxy.ServeHTTP(rec, upstream.WithHeaders(req, h.headers()))
-	res := rec.Result()
 	defer func() { _ = res.Body.Close() }()
 	body, err := io.ReadAll(io.LimitReader(res.Body, maxMetadataBytes+1))
 	if err != nil {
@@ -157,9 +199,10 @@ func (h *Handler) get(r *http.Request, path string, params url.Values, v any) er
 	return nil
 }
 
+// optionalInt parses s; empty means no limit (-1), as in Prometheus.
 func optionalInt(s string) (int, error) {
 	if s == "" {
-		return 0, nil
+		return -1, nil
 	}
 	return strconv.Atoi(s)
 }

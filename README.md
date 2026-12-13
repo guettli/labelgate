@@ -97,11 +97,16 @@ backend.
 
 Metric metadata (type, help text, unit) belongs to a metric name, not to a
 series, so no backend can filter it by label. For a restricted user
-labelgate first asks the backend for the metric names the user can see
-(`/api/v1/label/__name__/values` with the user's matcher), then returns the
-metadata of only those metrics. Grafana shows the help texts and types of
-the user's own metrics, and nothing about anyone else's. `limit` is applied
-after filtering.
+labelgate first asks the backend for the metric names the user can see in
+the last hour (`/api/v1/label/__name__/values` with the user's matcher),
+then returns the metadata of only those metric families. A family counts as
+visible through a series of its own type: a histogram through `_bucket`,
+`_count` and `_sum`, a counter through `_total`, and so on. Grafana shows
+help texts and types for the user's metrics, and no metric names the user
+cannot query. One limit remains: the backends keep metadata per metric
+name, without labels, so if another system exports a metric of the same
+name with a different help text, the user sees that help text too.
+`limit` is applied after filtering.
 
 It works with every backend that speaks the Prometheus HTTP API:
 

@@ -172,7 +172,11 @@ func startPrometheus(t *testing.T, globalConfig string) (string, string) {
 	t.Helper()
 	bin := binary(t, "PROMETHEUS_BINARY", "prometheus")
 	dir := t.TempDir()
+	// The scraped series get an "instance" label, so every test series
+	// exists twice: written and scraped. Tests compare sets of systems,
+	// not counts or sums.
 	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/plain; version=0.0.4")
 		_, _ = io.WriteString(w, exposition(testSeries))
 	}))
 	t.Cleanup(target.Close)

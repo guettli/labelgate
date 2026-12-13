@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/guettli/labelgate/internal/config"
@@ -16,7 +17,9 @@ const upstreamMetadata = `{"status":"success","data":{
 	"http_requests_total":[{"type":"counter","help":"h","unit":""}],
 	"http_request_duration_seconds":[{"type":"histogram","help":"h","unit":""}],
 	"foo":[{"type":"counter","help":"openmetrics","unit":""}],
-	"secret_total":[{"type":"counter","help":"h","unit":""}]}}`
+	"secret_total":[{"type":"counter","help":"h","unit":""}],
+	"gauge_of_c":[{"type":"gauge","help":"h","unit":""}]},
+	"warnings":["partial response"]}`
 
 // metadataSetup serves label values and metadata like a backend and
 // records the requests.
@@ -31,7 +34,7 @@ func metadataSetup(t *testing.T, access policy.Access, handler http.HandlerFunc)
 		}
 		switch r.URL.Path {
 		case "/api/v1/label/__name__/values":
-			_, _ = w.Write([]byte(`{"status":"success","data":["http_requests_total","http_request_duration_seconds_bucket","foo_total"]}`))
+			_, _ = w.Write([]byte(`{"status":"success","data":["http_requests_total","http_request_duration_seconds_bucket","foo_total","gauge_of_c_count"]}`))
 		case "/api/v1/metadata":
 			_, _ = w.Write([]byte(upstreamMetadata))
 		default:
@@ -75,12 +78,15 @@ func TestMetadataIsFiltered(t *testing.T) {
 	if names := metadataNames(t, w); !slices.Equal(names, want) {
 		t.Errorf("names %v, want %v", names, want)
 	}
+	if !strings.Contains(w.Body.String(), `"warnings":["partial response"]`) {
+		t.Errorf("warnings dropped: %s", w.Body)
+	}
 	if len(*got) != 2 {
 		t.Fatalf("%d upstream requests", len(*got))
 	}
 	names, md := (*got)[0], (*got)[1]
-	if m := names.URL.Query().Get("match[]"); m != `{system=~"a|b"}` {
-		t.Errorf("match[] %q", m)
+	if q := names.URL.Query(); q.Get("match[]") != `{system=~"a|b"}` || q.Get("start") == "" {
+		t.Errorf("label values params %v", q)
 	}
 	if q := md.URL.Query(); q.Get("metric") != "x" || q.Get("limit_per_metric") != "2" || q.Has("unknown") || q.Has("limit") {
 		t.Errorf("metadata params %v", q)
@@ -101,12 +107,19 @@ func TestMetadataLimit(t *testing.T) {
 	if (*got)[1].URL.Query().Has("limit") {
 		t.Error("limit sent upstream, before filtering")
 	}
+	// As in Prometheus, limit=0 returns nothing and a negative limit all.
+	if names := metadataNames(t, do(t, mux, http.MethodGet, Prefix+"/api/v1/metadata?limit=0", nil)); len(names) != 0 {
+		t.Errorf("limit 0: %v", names)
+	}
+	if names := metadataNames(t, do(t, mux, http.MethodGet, Prefix+"/api/v1/metadata?limit=-1", nil)); len(names) != 3 {
+		t.Errorf("limit -1: %v", names)
+	}
 }
 
 func TestMetadataAdmin(t *testing.T) {
 	mux, got := metadataSetup(t, policy.Access{Admin: true}, nil)
 	w := do(t, mux, http.MethodGet, Prefix+"/api/v1/metadata?limit=1&unknown=1", nil)
-	if names := metadataNames(t, w); len(names) != 4 {
+	if names := metadataNames(t, w); len(names) != 5 {
 		t.Errorf("admin: %v", names)
 	}
 	if len(*got) != 1 || (*got)[0].URL.RawQuery != "limit=1" {
@@ -169,12 +182,33 @@ func TestMetadataTooLarge(t *testing.T) {
 }
 
 func TestFilterMetadataKeepsOnlyVisibleFamilies(t *testing.T) {
-	md := map[string][]metadataEntry{"a": nil, "a_x": nil, "b": nil}
-	got := filterMetadata(md, []string{"a_sum", "c"}, 0)
-	if len(got) != 1 {
-		t.Errorf("got %v", got)
+	md := map[string][]metadataEntry{
+		"hist":   {{Type: "histogram"}},
+		"gauge":  {{Type: "gauge"}},
+		"om":     {{Type: "counter"}},
+		"mixed":  {{Type: "gauge", Help: "of c"}, {Type: "summary", Help: "of a"}},
+		"exact":  {{Type: "gauge"}},
+		"hidden": {{Type: "counter"}},
 	}
-	if _, ok := got["a"]; !ok {
-		t.Errorf("got %v", got)
+	// gauge_count and mixed_sum are visible series, but a gauge has no
+	// _count or _sum series: they belong to other metrics.
+	visible := []string{"hist_sum", "gauge_count", "om_total", "mixed_sum", "exact"}
+	got := filterMetadata(md, visible, -1)
+	want := map[string][]metadataEntry{
+		"hist":  {{Type: "histogram"}},
+		"om":    {{Type: "counter"}},
+		"mixed": {{Type: "summary", Help: "of a"}},
+		"exact": {{Type: "gauge"}},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("got %v", got)
+	}
+	for f, entries := range want {
+		if !slices.Equal(got[f], entries) {
+			t.Errorf("%s: %v, want %v", f, got[f], entries)
+		}
+	}
+	if got := filterMetadata(md, visible, 2); len(got) != 2 || got["exact"] == nil || got["hist"] == nil {
+		t.Errorf("limit 2: %v", got)
 	}
 }
