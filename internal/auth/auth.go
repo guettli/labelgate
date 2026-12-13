@@ -37,6 +37,11 @@ type Authenticator struct {
 // New fetches the issuer's discovery document. The signing keys are fetched
 // on first use and again when a token names an unknown key ID.
 func New(ctx context.Context, cfg config.Auth) (*Authenticator, error) {
+	// go-oidc's own audience check is off (see below), so an empty
+	// audience must never get this far.
+	if len(cfg.Audience) == 0 || slices.Contains(cfg.Audience, "") {
+		return nil, errors.New("auth: audience must be set and not empty")
+	}
 	// A timeout, so a hanging identity provider cannot block key refreshes
 	// forever, and a rate limit, so forged tokens with unknown key IDs
 	// cannot turn into a stream of requests to the identity provider.

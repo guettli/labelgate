@@ -146,10 +146,19 @@ func TestSeveralAudiences(t *testing.T) {
 			t.Errorf("aud %v: %v", aud, err)
 		}
 	}
-	for _, aud := range []any{"other", []string{"x", "y"}, []string{}} {
+	for _, aud := range []any{"other", []string{"x", "y"}, []string{}, "", nil} {
 		tok := iss.TokenWith(t, map[string]any{"aud": aud})
 		if _, err := a.Authenticate(context.Background(), request("Authorization", "Bearer "+tok)); err == nil {
 			t.Errorf("aud %v accepted", aud)
+		}
+	}
+}
+
+func TestNewRefusesEmptyAudience(t *testing.T) {
+	iss := testoidc.New(t)
+	for _, aud := range []config.StringList{nil, {""}, {"grafana", ""}} {
+		if _, err := New(context.Background(), config.Auth{Issuer: iss.URL, Audience: aud}); err == nil {
+			t.Errorf("audience %q accepted", aud)
 		}
 	}
 }

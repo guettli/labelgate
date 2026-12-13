@@ -74,6 +74,11 @@ func (l *StringList) UnmarshalYAML(n *yaml.Node) error {
 	if err := n.Decode(&list); err != nil {
 		return err
 	}
+	for _, item := range n.Content {
+		if item.Tag == "!!null" {
+			return fmt.Errorf("line %d: null in a list of strings", item.Line)
+		}
+	}
 	*l = list
 	return nil
 }
@@ -95,7 +100,8 @@ type Auth struct {
 	// Audience is the expected "aud" claim, usually Grafana's client ID: one
 	// value or a list. A token is accepted if its "aud" contains any of
 	// them. Keycloak access tokens, for example, carry "account" unless an
-	// audience mapper adds the client ID.
+	// audience mapper adds the client ID. Do not list "account": every
+	// client of the realm can get a token for it; add the mapper instead.
 	Audience StringList `yaml:"audience"`
 	// TokenHeader is the request header that carries the token. Default
 	// "Authorization" (as "Bearer <token>"). Grafana's "Forward OAuth
