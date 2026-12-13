@@ -10,9 +10,11 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"github.com/guettli/labelgate/internal/config"
 	"github.com/guettli/labelgate/internal/gateway"
+	"github.com/guettli/labelgate/internal/tracing"
 )
 
 // version is set at build time with -ldflags "-X main.version=...".
@@ -49,6 +51,18 @@ func run(args []string) error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	slog.Info("starting labelgate", "version", version)
+	slog.Info("starting labelgate", "version", version, "tracing", tracing.Enabled())
+	shutdownTracing, err := tracing.Setup(ctx, version)
+	if err != nil {
+		return fmt.Errorf("tracing: %w", err)
+	}
+	defer func() {
+		// The signal context is done by now; give the exporter its own.
+		flushCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		if err := shutdownTracing(flushCtx); err != nil {
+			slog.Warn("tracing shutdown", "error", err)
+		}
+	}()
 	return gateway.Run(ctx, cfg)
 }
