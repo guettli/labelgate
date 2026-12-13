@@ -169,7 +169,7 @@ func with(v url.Values, kv ...string) url.Values {
 }
 
 func TestLoki(t *testing.T) {
-	lokiURL := startLoki(t, "", "")
+	lokiURL := startLoki(t, lokiOptions{})
 	pushLogs(t, lokiURL, "prod", "it", 30, "a", "b", "c")
 	pushLogs(t, lokiURL, "test", "it", 1, "a", "c")
 

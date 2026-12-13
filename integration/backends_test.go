@@ -100,17 +100,19 @@ func tail(b []byte, n int) []byte {
 	return b
 }
 
+// lokiOptions are extra YAML lines, indented by two spaces, appended to
+// sections of the Loki configuration.
+type lokiOptions struct {
+	limits     string // limits_config
+	queryRange string // query_range
+}
+
 // startLoki starts Loki 4 with auth and label-based access control.
-// limits and queryRange are extra YAML lines for limits_config and
-// query_range, indented by two spaces.
-func startLoki(t *testing.T, limits, queryRange string) string {
+func startLoki(t *testing.T, opts lokiOptions) string {
 	t.Helper()
 	bin := binary(t, "LOKI_BINARY", "loki")
 	dir := t.TempDir()
 	httpPort, grpcPort := freePort(t), freePort(t)
-	if queryRange == "" {
-		queryRange = "  align_queries_with_step: false"
-	}
 	cfg := fmt.Sprintf(`auth_enabled: true
 lbac:
   enabled: true
@@ -144,13 +146,14 @@ limits_config:
   volume_enabled: true
 %[4]s
 query_range:
+  align_queries_with_step: false
 %[5]s
 querier:
   multi_tenant_queries_enabled: true
 pattern_ingester:
   enabled: true
   flush_check_period: 1s
-`, httpPort, grpcPort, dir, limits, queryRange)
+`, httpPort, grpcPort, dir, opts.limits, opts.queryRange)
 	path := filepath.Join(dir, "loki.yaml")
 	if err := os.WriteFile(path, []byte(cfg), 0o600); err != nil {
 		t.Fatal(err)
