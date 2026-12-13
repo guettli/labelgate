@@ -312,13 +312,18 @@ names or IDs.
 labelgate records OpenTelemetry traces when an OTLP endpoint is set with
 the standard environment variables, for example
 `OTEL_EXPORTER_OTLP_ENDPOINT=http://tempo-distributor.tempo.svc:4318`
-(OTLP over HTTP; `OTEL_EXPORTER_OTLP_HEADERS`, `OTEL_TRACES_SAMPLER` and
-the other `OTEL_*` variables work as usual). Each request gets a server span
-named after the backend (`GET loki`, `GET prometheus`), which continues the
-trace context Grafana sends, and a client span for the upstream request,
-whose `traceparent` the backend continues. Spans carry no user names or
-queries. Without an endpoint, labelgate records nothing and passes the
-client's `traceparent` through unchanged.
+(OTLP over HTTP only; `OTEL_EXPORTER_OTLP_HEADERS`, `OTEL_TRACES_SAMPLER`,
+`OTEL_SDK_DISABLED` and the other `OTEL_*` variables work as usual). Each
+request gets a server span named after the backend (`GET loki`,
+`GET prometheus`), which continues the trace context Grafana sends, and a
+client span for the upstream request, whose `traceparent` the backend
+continues. With `client_ca_file` set, only a client with a certificate can
+set the parent of labelgate's spans. Probes (`/healthz`, `/metrics`) are not
+traced. Before export, labelgate removes user data from the spans: query
+strings (the LogQL or PromQL and the injected label values), client
+addresses, user agents, headers and error texts. Without an endpoint,
+labelgate records nothing and passes the client's `traceparent` through
+unchanged.
 
 ## Known limitations
 

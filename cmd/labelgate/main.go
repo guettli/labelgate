@@ -58,7 +58,7 @@ func run(args []string) error {
 	}
 	defer func() {
 		// The signal context is done by now; give the exporter its own.
-		flushCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		flushCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
 		if err := shutdownTracing(flushCtx); err != nil {
 			slog.Warn("tracing shutdown", "error", err)

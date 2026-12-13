@@ -102,9 +102,32 @@ func NewHandler(cfg *config.Config, authn Authenticator) (http.Handler, error) {
 	})
 	// A server span per request, continuing the client's trace. Without a
 	// configured tracer provider this records nothing.
-	return otelhttp.NewHandler(h, "labelgate", otelhttp.WithSpanNameFormatter(
-		func(_ string, r *http.Request) string { return r.Method + " " + backend(r.URL.Path) },
-	)), nil
+	mTLS := cfg.TLS != nil && cfg.TLS.ClientCAFile != ""
+	return otelhttp.NewHandler(h, "labelgate",
+		otelhttp.WithSpanNameFormatter(func(_ string, r *http.Request) string {
+			return spanMethod(r.Method) + " " + backend(r.URL.Path)
+		}),
+		// Probes are not traced.
+		otelhttp.WithFilter(func(r *http.Request) bool {
+			return r.URL.Path != "/healthz" && r.URL.Path != "/metrics"
+		}),
+		// With mTLS, only a client with a certificate may set the parent
+		// of labelgate's spans; others get a new trace with a link.
+		otelhttp.WithPublicEndpointFn(func(r *http.Request) bool {
+			return mTLS && (r.TLS == nil || len(r.TLS.VerifiedChains) == 0)
+		}),
+	), nil
+}
+
+// spanMethod keeps span names to a fixed set.
+func spanMethod(m string) string {
+	switch m {
+	case http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut, http.MethodPatch,
+		http.MethodDelete, http.MethodOptions, http.MethodConnect, http.MethodTrace:
+		return m
+	default:
+		return "_OTHER"
+	}
 }
 
 // requireClientCert refuses requests without a verified client certificate,
@@ -310,7 +333,9 @@ func Serve(ctx context.Context, srv *http.Server, ln net.Listener) error {
 	case err := <-errc:
 		return err
 	case <-ctx.Done():
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		// 25s, so that flushing the traces afterwards fits into
+		// Kubernetes' default grace period of 30s.
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 		defer cancel()
 		if err := srv.Shutdown(shutdownCtx); err != nil {
 			return err

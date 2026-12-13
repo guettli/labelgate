@@ -4,7 +4,10 @@ package tracing
 
 import (
 	"context"
+	"fmt"
+	"log/slog"
 	"os"
+	"strings"
 
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp"
@@ -14,9 +17,14 @@ import (
 	semconv "go.opentelemetry.io/otel/semconv/v1.45.0"
 )
 
-// Enabled reports whether an OTLP endpoint is configured. Without one,
-// labelgate records no spans and only forwards the client's trace context.
+// Enabled reports whether an OTLP endpoint is configured and tracing is not
+// turned off with OTEL_SDK_DISABLED or OTEL_TRACES_EXPORTER=none. Without
+// it, labelgate records no spans and only forwards the client's trace
+// context.
 func Enabled() bool {
+	if strings.EqualFold(os.Getenv("OTEL_SDK_DISABLED"), "true") || os.Getenv("OTEL_TRACES_EXPORTER") == "none" {
+		return false
+	}
 	return os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT") != "" || os.Getenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT") != ""
 }
 
@@ -28,6 +36,15 @@ func Setup(ctx context.Context, version string) (func(context.Context) error, er
 	if !Enabled() {
 		return func(context.Context) error { return nil }, nil
 	}
+	for _, v := range []string{"OTEL_EXPORTER_OTLP_PROTOCOL", "OTEL_EXPORTER_OTLP_TRACES_PROTOCOL"} {
+		if p := os.Getenv(v); p != "" && p != "http/protobuf" {
+			return nil, fmt.Errorf("%s=%s: labelgate exports OTLP over HTTP only (http/protobuf)", v, p)
+		}
+	}
+	// Exporter errors go to the JSON log, not to the standard logger.
+	otel.SetErrorHandler(otel.ErrorHandlerFunc(func(err error) {
+		slog.WarnContext(ctx, "tracing", "error", err)
+	}))
 	exp, err := otlptracehttp.New(ctx)
 	if err != nil {
 		return nil, err
@@ -37,7 +54,7 @@ func Setup(ctx context.Context, version string) (func(context.Context) error, er
 	if err != nil {
 		return nil, err
 	}
-	tp := sdktrace.NewTracerProvider(sdktrace.WithBatcher(exp), sdktrace.WithResource(res))
+	tp := sdktrace.NewTracerProvider(sdktrace.WithBatcher(Redact(exp)), sdktrace.WithResource(res))
 	otel.SetTracerProvider(tp)
 	otel.SetTextMapPropagator(propagation.TraceContext{})
 	return tp.Shutdown, nil
