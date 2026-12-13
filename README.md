@@ -307,6 +307,19 @@ for what; each value is cut at 2 KiB and at most 32 parameters are logged.
 It is off by default, because queries can contain search strings such as
 names or IDs.
 
+### Tracing
+
+labelgate records OpenTelemetry traces when an OTLP endpoint is set with
+the standard environment variables, for example
+`OTEL_EXPORTER_OTLP_ENDPOINT=http://tempo-distributor.tempo.svc:4318`
+(OTLP over HTTP; `OTEL_EXPORTER_OTLP_HEADERS`, `OTEL_TRACES_SAMPLER` and
+the other `OTEL_*` variables work as usual). Each request gets a server span
+named after the backend (`GET loki`, `GET prometheus`), which continues the
+trace context Grafana sends, and a client span for the upstream request,
+whose `traceparent` the backend continues. Spans carry no user names or
+queries. Without an endpoint, labelgate records nothing and passes the
+client's `traceparent` through unchanged.
+
 ## Known limitations
 
 - Loki 4 is a release candidate, and the route allowlist is verified

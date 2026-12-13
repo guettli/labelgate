@@ -20,6 +20,8 @@ import (
 	"slices"
 	"time"
 
+	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
+
 	"github.com/guettli/labelgate/internal/auth"
 	"github.com/guettli/labelgate/internal/config"
 	"github.com/guettli/labelgate/internal/loki"
@@ -85,10 +87,24 @@ func NewHandler(cfg *config.Config, authn Authenticator) (http.Handler, error) {
 	})
 	root.Handle("GET /metrics", m.handler())
 	root.Handle("/", protected)
+	var h http.Handler = root
 	if cfg.TLS != nil && cfg.TLS.ClientCAFile != "" {
-		return requireClientCert(m, root), nil
+		h = requireClientCert(m, root)
 	}
-	return root, nil
+	// The handlers rewrite r.URL for the upstream; keep the client's URL
+	// for the span name, which otelhttp reads when the request is done.
+	inner := h
+	h = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r2 := *r
+		u := *r.URL
+		r2.URL = &u
+		inner.ServeHTTP(w, &r2)
+	})
+	// A server span per request, continuing the client's trace. Without a
+	// configured tracer provider this records nothing.
+	return otelhttp.NewHandler(h, "labelgate", otelhttp.WithSpanNameFormatter(
+		func(_ string, r *http.Request) string { return r.Method + " " + backend(r.URL.Path) },
+	)), nil
 }
 
 // requireClientCert refuses requests without a verified client certificate,

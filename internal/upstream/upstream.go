@@ -20,6 +20,8 @@ import (
 	"os"
 	"strings"
 
+	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
+
 	"github.com/guettli/labelgate/internal/config"
 )
 
@@ -78,7 +80,10 @@ func New(u *config.Upstream) (*Proxy, error) {
 	t.TLSClientConfig = tlsCfg
 	t.ResponseHeaderTimeout = u.Timeout
 
-	transportWithHeaders := headerTransport{next: t, bearer: bearer}
+	// otelhttp adds a client span and writes its trace context into the
+	// request; headerTransport then forwards it (Traceparent is on the
+	// allowlist).
+	transportWithHeaders := otelhttp.NewTransport(headerTransport{next: t, bearer: bearer})
 	rp := &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.SetURL(base)
