@@ -47,7 +47,7 @@ func TestAuthenticate(t *testing.T) {
 
 	// Without a username claim, the subject is used.
 	id, err = a.Authenticate(context.Background(), request("Authorization", "bearer "+iss.TokenWith(t, nil)))
-	if err != nil || id.Username != "subject-1" || id.Groups != nil {
+	if err != nil || id.Username != "subject-1" || id.Subject != "subject-1" || id.Groups != nil {
 		t.Fatalf("no claims: %+v, %v", id, err)
 	}
 }

@@ -37,6 +37,24 @@ type Config struct {
 	// labelgate parses. Parsing time grows faster than the query length.
 	// Default 16 KiB.
 	MaxQueryBytes int `yaml:"max_query_bytes"`
+	// Limits limits the requests of each user.
+	Limits Limits `yaml:"limits"`
+	// LogQueries adds the request parameters (the user's LogQL or PromQL
+	// query as sent, before enforcement) to the request log, for auditing.
+	// Queries may contain search strings, so this is off by default.
+	LogQueries bool `yaml:"log_queries"`
+}
+
+// Limits limits the requests of each user. All users share one tenant in
+// the backends, and with it the tenant's query limits.
+type Limits struct {
+	// MaxInFlightPerUser is the number of requests a user may have in
+	// flight. Further requests wait. Default 8; -1 means no limit.
+	MaxInFlightPerUser int `yaml:"max_in_flight_per_user"`
+	// MaxWaitingPerUser is the number of requests a user may have waiting.
+	// Further requests are refused with 429. Default 64; -1 refuses every
+	// request over max_in_flight_per_user at once.
+	MaxWaitingPerUser int `yaml:"max_waiting_per_user"`
 }
 
 // ServerTLS configures the listener's TLS.
@@ -144,6 +162,12 @@ func (c *Config) setDefaults() {
 	if c.MaxQueryBytes == 0 {
 		c.MaxQueryBytes = 16 << 10
 	}
+	if c.Limits.MaxInFlightPerUser == 0 {
+		c.Limits.MaxInFlightPerUser = 8
+	}
+	if c.Limits.MaxWaitingPerUser == 0 {
+		c.Limits.MaxWaitingPerUser = 64
+	}
 	if c.Auth.TokenHeader == "" {
 		c.Auth.TokenHeader = "Authorization"
 	}
@@ -185,6 +209,9 @@ func (c *Config) Validate() error {
 	}
 	if c.MaxQueryBytes < 0 {
 		add("max_query_bytes must not be negative")
+	}
+	if c.Limits.MaxInFlightPerUser < -1 || c.Limits.MaxWaitingPerUser < -1 {
+		add("limits must be -1 or more")
 	}
 
 	if !labelNameRE.MatchString(c.Policy.Label) {

@@ -18,6 +18,8 @@ import (
 
 // Identity is an authenticated user.
 type Identity struct {
+	// Subject is the token's "sub" claim, unique per user at the issuer.
+	Subject  string
 	Username string
 	Groups   []string
 }
@@ -112,7 +114,7 @@ func (a *Authenticator) Authenticate(ctx context.Context, r *http.Request) (Iden
 	if username == "" {
 		username = tok.Subject
 	}
-	return Identity{Username: username, Groups: groups}, nil
+	return Identity{Subject: tok.Subject, Username: username, Groups: groups}, nil
 }
 
 // stringList reads a claim that is a list of strings. A missing claim is an

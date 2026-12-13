@@ -3,15 +3,21 @@
 package gateway
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
+	"maps"
+	"mime"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
+	"slices"
 	"time"
 
 	"github.com/guettli/labelgate/internal/auth"
@@ -58,7 +64,11 @@ func NewHandler(cfg *config.Config, authn Authenticator) (http.Handler, error) {
 
 	resolver := policy.NewResolver(cfg.Policy)
 	m := newMetrics()
-	protected := authenticate(authn, resolver, cfg.MaxRequestBodyBytes, m, mux)
+	protected := authenticate(authn, resolver, middlewareOptions{
+		maxBody:    cfg.MaxRequestBodyBytes,
+		limiter:    newUserLimiter(cfg.Limits.MaxInFlightPerUser, cfg.Limits.MaxWaitingPerUser, m.waiting),
+		logQueries: cfg.LogQueries,
+	}, m, mux)
 
 	// /healthz and /metrics carry no log or metric data of users and need
 	// no token. With tls.client_ca_file set, they still need a client
@@ -105,9 +115,57 @@ func (s *statusRecorder) WriteHeader(code int) {
 
 func (s *statusRecorder) Unwrap() http.ResponseWriter { return s.ResponseWriter }
 
+// statusClientClosedRequest is nginx' status for a client that went away.
+const statusClientClosedRequest = 499
+
+// maxLoggedValueBytes and maxLoggedParams bound the logged parameters of a
+// request, so that one request cannot write a huge log line.
+const (
+	maxLoggedValueBytes = 2048
+	maxLoggedParams     = 32
+)
+
+// requestParams returns the URL query and form body parameters of r as the
+// client sent them, without changing r for the handlers: the body is read
+// and put back, and r's form is not parsed. Malformed parts are skipped.
+func requestParams(r *http.Request) (map[string][]string, error) {
+	params, _ := url.ParseQuery(r.URL.RawQuery)
+	if r.Body != nil && r.Body != http.NoBody {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			return nil, err
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		if ct, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); ct == "application/x-www-form-urlencoded" {
+			form, _ := url.ParseQuery(string(body))
+			for k, vs := range form {
+				params[k] = append(params[k], vs...)
+			}
+		}
+	}
+	out := make(map[string][]string, min(len(params), maxLoggedParams))
+	keys := slices.Sorted(maps.Keys(params))
+	for _, k := range keys[:min(len(keys), maxLoggedParams)] {
+		for _, v := range params[k] {
+			if len(v) > maxLoggedValueBytes {
+				v = v[:maxLoggedValueBytes] + "...(truncated)"
+			}
+			out[k] = append(out[k], v)
+		}
+	}
+	return out, nil
+}
+
+type middlewareOptions struct {
+	maxBody    int64
+	limiter    *userLimiter
+	logQueries bool
+}
+
 // authenticate rejects requests without a valid token or without access,
-// and stores the user's access for the handlers.
-func authenticate(authn Authenticator, resolver *policy.Resolver, maxBody int64, m *metrics, next http.Handler) http.Handler {
+// limits the requests in flight per user, and stores the user's access for
+// the handlers.
+func authenticate(authn Authenticator, resolver *policy.Resolver, opts middlewareOptions, m *metrics, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
 		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
@@ -137,7 +195,46 @@ func authenticate(authn Authenticator, resolver *policy.Resolver, maxBody int64,
 		}
 		logAttrs = append(logAttrs, "admin", access.Admin, "values", access.Values)
 
-		r.Body = http.MaxBytesReader(rec, r.Body, maxBody)
+		r.Body = http.MaxBytesReader(rec, r.Body, opts.maxBody)
+		if opts.logQueries {
+			params, err := requestParams(r)
+			if err != nil {
+				// The handlers would refuse this body as well.
+				logAttrs = append(logAttrs, "denied", "unreadable_body")
+				http.Error(rec, "invalid request body", http.StatusBadRequest)
+				return
+			}
+			logAttrs = append(logAttrs, "params", params)
+		}
+
+		user := id.Subject
+		if user == "" {
+			user = "username:" + id.Username
+		}
+		release, waited, err := opts.limiter.acquire(r.Context(), user)
+		if waited {
+			logAttrs = append(logAttrs, "waited", true)
+		}
+		if err != nil {
+			reason, status := reasonTooManyWaiting, http.StatusTooManyRequests
+			if !errors.Is(err, errTooManyWaiting) {
+				// The client is gone. 499, as nginx records it: not a
+				// server error.
+				reason, status = reasonCancelled, statusClientClosedRequest
+			}
+			m.limited.WithLabelValues(reason).Inc()
+			logAttrs = append(logAttrs, "denied", reason)
+			if status == http.StatusTooManyRequests {
+				rec.Header().Set("Retry-After", "1")
+			}
+			http.Error(rec, "too many requests of this user", status)
+			return
+		}
+		defer release()
+		if waited {
+			m.limited.WithLabelValues(reasonWaited).Inc()
+		}
+
 		ctx := auth.WithIdentity(r.Context(), id)
 		ctx = context.WithValue(ctx, accessKey{}, access)
 		next.ServeHTTP(rec, r.WithContext(ctx))

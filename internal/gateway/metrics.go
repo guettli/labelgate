@@ -17,6 +17,8 @@ type metrics struct {
 	requests *prometheus.CounterVec
 	duration *prometheus.HistogramVec
 	denied   *prometheus.CounterVec
+	limited  *prometheus.CounterVec
+	waiting  prometheus.Gauge
 }
 
 func newMetrics() *metrics {
@@ -35,14 +37,32 @@ func newMetrics() *metrics {
 			Name: "labelgate_denied_total",
 			Help: "Requests refused before reaching a backend, by reason.",
 		}, []string{"reason"}),
+		limited: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "labelgate_user_limited_total",
+			Help: "Requests over a user's in-flight limit: waited, refused (too_many_waiting) or cancelled while waiting.",
+		}, []string{"result"}),
+		waiting: prometheus.NewGauge(prometheus.GaugeOpts{
+			Name: "labelgate_user_requests_waiting",
+			Help: "Requests waiting because their user has the maximum number of requests in flight.",
+		}),
 	}
-	m.registry.MustRegister(m.requests, m.duration, m.denied,
+	m.registry.MustRegister(m.requests, m.duration, m.denied, m.limited, m.waiting,
 		collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
 	for _, r := range []string{reasonUnauthenticated, reasonNoGroup, reasonNoClientCert} {
 		m.denied.WithLabelValues(r)
 	}
+	for _, r := range []string{reasonWaited, reasonTooManyWaiting, reasonCancelled} {
+		m.limited.WithLabelValues(r)
+	}
 	return m
 }
+
+// Results for labelgate_user_limited_total.
+const (
+	reasonWaited         = "waited"
+	reasonTooManyWaiting = "too_many_waiting"
+	reasonCancelled      = "cancelled"
+)
 
 // Reasons for labelgate_denied_total.
 const (
