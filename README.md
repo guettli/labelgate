@@ -58,6 +58,10 @@ lbac:
   enabled: true
 ```
 
+Loki's results caches are safe with this: the integration tests enable
+every one of them and check that a user never gets a result cached for
+another user with the same query.
+
 Without `lbac.enabled`, Loki ignores the header and every user sees
 everything. Make sure that Loki is reachable only through labelgate, for
 example with mTLS between labelgate and Loki.
