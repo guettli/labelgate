@@ -21,6 +21,16 @@
       matchStrings: ["go run (?<depName>[^@\\s]+?)(?:/cmd/[^@\\s]+)?@(?<currentValue>v[^\\s]+)"],
       datasourceTemplate: "go",
     },
+    {
+      // Grafana for the end-to-end test comes from dl.grafana.com through
+      // mise's http backend, which Renovate's mise manager does not know.
+      customType: "regex",
+      managerFilePatterns: ["/^mise\\.toml$/"],
+      matchStrings: ['\\[tools\\."http:grafana"\\]\\s*\\nversion = "(?<currentValue>[^"]+)"'],
+      depNameTemplate: "grafana/grafana",
+      datasourceTemplate: "github-releases",
+      extractVersionTemplate: "^v(?<version>.*)$",
+    },
   ],
   packageRules: [
     {

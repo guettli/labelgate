@@ -337,8 +337,8 @@ unchanged.
 
 ## Development
 
-Tools are pinned in [mise.toml](mise.toml), including the Loki and Prometheus
-binaries the integration tests run against.
+Tools are pinned in [mise.toml](mise.toml), including the Loki, Prometheus,
+Thanos, Mimir and Grafana binaries the integration tests run against.
 
 ```sh
 mise install
@@ -356,6 +356,9 @@ Query) and Mimir processes, push data for three systems, and check through
 labelgate what each user can read, including spoofed headers, refused routes,
 other tenants and data flushed to Loki's store.
 The OIDC issuer in the tests is an in-process issuer with real RS256 keys.
+An end-to-end test runs a real Grafana: users log in through Grafana's
+generic OAuth against that issuer, and Grafana queries Loki and Prometheus
+through labelgate with "Forward OAuth Identity", as in production.
 
 Dependencies, tool versions, GitHub Actions and the container base images are
 kept up to date by [Renovate](renovate.json5), which runs as a GitHub Actions

@@ -32,3 +32,16 @@ platforms.linux-x64 = { asset_pattern = "mimir-linux-amd64" }
 platforms.linux-arm64 = { asset_pattern = "mimir-linux-arm64" }
 platforms.macos-x64 = { asset_pattern = "mimir-darwin-amd64" }
 platforms.macos-arm64 = { asset_pattern = "mimir-darwin-arm64" }
+
+# Grafana for the end-to-end test (`integration/grafana_test.go`): Grafana
+# logs a user in against the test OIDC issuer and queries through labelgate
+# with "Forward OAuth Identity". Grafana publishes its binaries outside
+# GitHub releases.
+[tools."http:grafana"]
+version = "13.4.0"
+bin_path = "bin"
+strip_components = 1
+platforms.linux-x64 = { url = "https://dl.grafana.com/oss/release/grafana-{{version}}.linux-amd64.tar.gz" }
+platforms.linux-arm64 = { url = "https://dl.grafana.com/oss/release/grafana-{{version}}.linux-arm64.tar.gz" }
+platforms.macos-x64 = { url = "https://dl.grafana.com/oss/release/grafana-{{version}}.darwin-amd64.tar.gz" }
+platforms.macos-arm64 = { url = "https://dl.grafana.com/oss/release/grafana-{{version}}.darwin-arm64.tar.gz" }
