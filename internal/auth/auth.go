@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -27,6 +28,7 @@ type Identity struct {
 // Authenticator validates tokens.
 type Authenticator struct {
 	verifier      *oidc.IDTokenVerifier
+	audiences     []string
 	header        string
 	groupsClaim   string
 	usernameClaim string
@@ -51,7 +53,10 @@ func New(ctx context.Context, cfg config.Auth) (*Authenticator, error) {
 		return nil, fmt.Errorf("oidc discovery for %s: %w", cfg.Issuer, err)
 	}
 	return &Authenticator{
-		verifier:      provider.Verifier(&oidc.Config{ClientID: cfg.Audience}),
+		// go-oidc checks a single client ID; labelgate accepts any of
+		// the configured audiences and checks them itself.
+		verifier:      provider.Verifier(&oidc.Config{SkipClientIDCheck: true}),
+		audiences:     cfg.Audience,
 		header:        cfg.TokenHeader,
 		groupsClaim:   cfg.GroupsClaim,
 		usernameClaim: cfg.UsernameClaim,
@@ -101,6 +106,9 @@ func (a *Authenticator) Authenticate(ctx context.Context, r *http.Request) (Iden
 	tok, err := a.verifier.Verify(ctx, raw)
 	if err != nil {
 		return Identity{}, err
+	}
+	if !slices.ContainsFunc(tok.Audience, func(aud string) bool { return slices.Contains(a.audiences, aud) }) {
+		return Identity{}, fmt.Errorf("audience %v is not one of %v", tok.Audience, a.audiences)
 	}
 	var claims map[string]any
 	if err := tok.Claims(&claims); err != nil {

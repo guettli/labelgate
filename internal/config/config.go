@@ -57,6 +57,27 @@ type Limits struct {
 	MaxWaitingPerUser int `yaml:"max_waiting_per_user"`
 }
 
+// StringList is a YAML string or list of strings.
+type StringList []string
+
+// UnmarshalYAML accepts a single string as a list of one.
+func (l *StringList) UnmarshalYAML(n *yaml.Node) error {
+	if n.Kind == yaml.ScalarNode {
+		var s string
+		if err := n.Decode(&s); err != nil {
+			return err
+		}
+		*l = StringList{s}
+		return nil
+	}
+	var list []string
+	if err := n.Decode(&list); err != nil {
+		return err
+	}
+	*l = list
+	return nil
+}
+
 // ServerTLS configures the listener's TLS.
 type ServerTLS struct {
 	CertFile string `yaml:"cert_file"`
@@ -71,8 +92,11 @@ type Auth struct {
 	// Issuer is the OIDC issuer URL. Its discovery document and keys are
 	// fetched at start.
 	Issuer string `yaml:"issuer"`
-	// Audience is the expected "aud" claim, usually Grafana's client ID.
-	Audience string `yaml:"audience"`
+	// Audience is the expected "aud" claim, usually Grafana's client ID: one
+	// value or a list. A token is accepted if its "aud" contains any of
+	// them. Keycloak access tokens, for example, carry "account" unless an
+	// audience mapper adds the client ID.
+	Audience StringList `yaml:"audience"`
 	// TokenHeader is the request header that carries the token. Default
 	// "Authorization" (as "Bearer <token>"). Grafana's "Forward OAuth
 	// Identity" also sends the ID token as "X-ID-Token".
@@ -201,8 +225,13 @@ func (c *Config) Validate() error {
 	if c.Auth.Issuer == "" {
 		add("auth.issuer is required")
 	}
-	if c.Auth.Audience == "" {
+	if len(c.Auth.Audience) == 0 {
 		add("auth.audience is required")
+	}
+	for _, a := range c.Auth.Audience {
+		if a == "" {
+			add("auth.audience: empty value")
+		}
 	}
 	if c.MaxRequestBodyBytes < 0 {
 		add("max_request_body_bytes must not be negative")

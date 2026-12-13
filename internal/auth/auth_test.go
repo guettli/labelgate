@@ -16,7 +16,7 @@ import (
 func newAuth(t *testing.T, iss *testoidc.Issuer, header string) *Authenticator {
 	t.Helper()
 	a, err := New(context.Background(), config.Auth{
-		Issuer: iss.URL, Audience: testoidc.Audience, TokenHeader: header,
+		Issuer: iss.URL, Audience: config.StringList{testoidc.Audience}, TokenHeader: header,
 		GroupsClaim: "groups", UsernameClaim: "preferred_username",
 	})
 	if err != nil {
@@ -91,7 +91,7 @@ func TestAuthenticateCustomHeader(t *testing.T) {
 }
 
 func TestNewFailsForUnreachableIssuer(t *testing.T) {
-	_, err := New(context.Background(), config.Auth{Issuer: "http://127.0.0.1:1", Audience: "x"})
+	_, err := New(context.Background(), config.Auth{Issuer: "http://127.0.0.1:1", Audience: config.StringList{"x"}})
 	if err == nil || !strings.Contains(err.Error(), "oidc discovery") {
 		t.Fatalf("err = %v", err)
 	}
@@ -128,5 +128,28 @@ func TestForgedTokensDoNotFloodTheIssuer(t *testing.T) {
 	// Valid tokens still work with the cached keys.
 	if _, err := a.Authenticate(context.Background(), request("Authorization", "Bearer "+iss.Token(t, "alice", "team-a"))); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestSeveralAudiences(t *testing.T) {
+	iss := testoidc.New(t)
+	a, err := New(context.Background(), config.Auth{
+		Issuer: iss.URL, Audience: config.StringList{"grafana", "account"},
+		TokenHeader: "Authorization", GroupsClaim: "groups",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, aud := range []any{"account", []string{"other", "grafana"}} {
+		tok := iss.TokenWith(t, map[string]any{"aud": aud})
+		if _, err := a.Authenticate(context.Background(), request("Authorization", "Bearer "+tok)); err != nil {
+			t.Errorf("aud %v: %v", aud, err)
+		}
+	}
+	for _, aud := range []any{"other", []string{"x", "y"}, []string{}} {
+		tok := iss.TokenWith(t, map[string]any{"aud": aud})
+		if _, err := a.Authenticate(context.Background(), request("Authorization", "Bearer "+tok)); err == nil {
+			t.Errorf("aud %v accepted", aud)
+		}
 	}
 }
