@@ -1,0 +1,39 @@
+# Git hooks, run by prek (https://prek.j178.dev). Install with: task setup
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+    hooks:
+      - id: check-added-large-files
+        args: [--maxkb=200]
+      - id: check-merge-conflict
+      - id: check-yaml
+      - id: detect-private-key
+        # Test certificates are generated at runtime; nothing is excluded.
+      - id: end-of-file-fixer
+      - id: trailing-whitespace
+
+  - repo: local
+    hooks:
+      - id: go-mod-tidy
+        name: go mod tidy
+        entry: go mod tidy -diff
+        language: system
+        files: (\.go|go\.mod|go\.sum)$
+        pass_filenames: false
+      - id: golangci-lint
+        name: golangci-lint
+        entry: golangci-lint run --build-tags integration ./...
+        language: system
+        types: [go]
+        pass_filenames: false
+      - id: go-test
+        name: go test (unit)
+        entry: go test ./...
+        language: system
+        types: [go]
+        pass_filenames: false
+      - id: betterleaks
+        name: betterleaks (secrets)
+        entry: betterleaks git --pre-commit --staged --redact --no-banner
+        language: system
+        pass_filenames: false

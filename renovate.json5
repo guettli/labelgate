@@ -1,0 +1,39 @@
+{
+  $schema: "https://docs.renovatebot.com/renovate-schema.json",
+  extends: [
+    "config:recommended",
+    // Actions are pinned to a commit, the tag stays as a comment.
+    "helpers:pinGitHubActionDigests",
+    ":semanticCommits",
+  ],
+  // Keep go.sum clean after module updates.
+  postUpdateOptions: ["gomodTidy", "gomodUpdateImportPaths"],
+  // Hook revisions in .pre-commit-config.yaml (run by prek).
+  "pre-commit": { enabled: true },
+  // mise.toml (tools, including the Loki and Prometheus used by the
+  // integration tests), go.mod and GitHub Actions are found by the default
+  // managers.
+  customManagers: [
+    {
+      // `go run module@version` in Taskfile.yml.
+      customType: "regex",
+      managerFilePatterns: ["/^Taskfile\\.yml$/"],
+      matchStrings: ["go run (?<depName>[^@\\s]+?)(?:/cmd/[^@\\s]+)?@(?<currentValue>v[^\\s]+)"],
+      datasourceTemplate: "go",
+    },
+  ],
+  packageRules: [
+    {
+      // One PR for the Prometheus libraries, which move together.
+      matchPackageNames: ["github.com/prometheus/**", "github.com/prometheus-community/**"],
+      groupName: "prometheus go modules",
+    },
+    {
+      // labelgate depends on Loki 4's built-in LBAC: no automatic jump
+      // back to 3.x, and release candidates are fine until 4.0 is out.
+      matchPackageNames: ["grafana/loki"],
+      allowedVersions: ">=4.0.0-rc.0",
+      ignoreUnstable: false,
+    },
+  ],
+}

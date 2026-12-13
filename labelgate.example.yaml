@@ -1,0 +1,52 @@
+# Example labelgate configuration. Validate with: labelgate -check -config labelgate.example.yaml
+
+listen: ":8443"
+
+# TLS for the listener. With client_ca_file, Grafana must present a client
+# certificate signed by that CA (mTLS). Without the tls block labelgate serves
+# plain HTTP, which is meant for local tests only.
+tls:
+  cert_file: /etc/labelgate/tls/tls.crt
+  key_file: /etc/labelgate/tls/tls.key
+  client_ca_file: /etc/labelgate/grafana-ca/ca.crt
+
+auth:
+  # OIDC issuer; its discovery document and signing keys are fetched at start.
+  issuer: https://idp.example.com/realms/main
+  # Expected "aud" claim, usually Grafana's OAuth client ID.
+  audience: grafana
+  # Grafana's "Forward OAuth Identity" sends the access token as
+  # "Authorization: Bearer ..." and the ID token as X-ID-Token.
+  token_header: Authorization
+  groups_claim: groups
+
+# One label restricts access. A user may read data whose label has one of the
+# values of any of their groups.
+policy:
+  label: system
+  groups:
+    team-a: [system-a]
+    team-b: [system-b, system-c]
+  # Members of these groups read everything.
+  admin_groups: [platform]
+
+# Loki 4+ with `lbac.enabled: true`. labelgate sends the policy in the
+# X-Prom-Label-Policy header and Loki filters.
+loki:
+  url: https://loki-gateway.loki.svc:3100
+  tenant: prod
+  tls:
+    ca_file: /etc/labelgate/upstream-ca/ca.crt
+    cert_file: /etc/labelgate/upstream-client/tls.crt
+    key_file: /etc/labelgate/upstream-client/tls.key
+
+# Any backend with the Prometheus HTTP API: Prometheus, Thanos Query, Mimir,
+# Cortex. labelgate rewrites the queries. For Mimir use the /prometheus prefix
+# and set the tenant.
+prometheus:
+  url: https://mimir-query-frontend.mimir.svc:8080/prometheus
+  tenant: prod
+  tls:
+    ca_file: /etc/labelgate/upstream-ca/ca.crt
+    cert_file: /etc/labelgate/upstream-client/tls.crt
+    key_file: /etc/labelgate/upstream-client/tls.key

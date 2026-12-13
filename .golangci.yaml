@@ -1,0 +1,39 @@
+# golangci-lint configuration. Run with: task lint
+version: "2"
+
+linters:
+  # The default set (errcheck, govet, ineffassign, staticcheck, unused)
+  # plus linters that catch real bugs in an HTTP proxy.
+  default: standard
+  enable:
+    - bodyclose        # HTTP response bodies must be closed
+    - copyloopvar
+    - errorlint        # use %w / errors.Is / errors.As
+    - gosec            # security checks
+    - intrange
+    - misspell
+    - noctx            # HTTP requests should carry a context
+    - nolintlint       # every //nolint must name a linter and stay needed
+    - revive           # exported identifiers are documented
+    - unconvert
+    - usestdlibvars
+    - wastedassign
+  settings:
+    revive:
+      rules:
+        - name: exported
+        - name: package-comments
+  exclusions:
+    rules:
+      # Tests and test helpers start throwaway servers and read fixture files.
+      - path: (_test\.go|internal/test(oidc|certs)/)
+        linters: [gosec, noctx]
+
+formatters:
+  enable:
+    - gofmt
+    - goimports
+  settings:
+    goimports:
+      local-prefixes:
+        - github.com/guettli/labelgate

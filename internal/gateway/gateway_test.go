@@ -1,0 +1,275 @@
+package gateway
+
+import (
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"errors"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/guettli/labelgate/internal/auth"
+	"github.com/guettli/labelgate/internal/config"
+	"github.com/guettli/labelgate/internal/testcerts"
+	"github.com/guettli/labelgate/internal/testoidc"
+)
+
+func testConfig(t *testing.T, iss *testoidc.Issuer, upstreamURL string) *config.Config {
+	t.Helper()
+	cfg, err := config.Parse([]byte(`
+auth: {issuer: "` + iss.URL + `", audience: ` + testoidc.Audience + `}
+policy:
+  label: system
+  groups: {team-a: [a]}
+  admin_groups: [platform]
+loki: {url: "` + upstreamURL + `", tenant: prod}
+prometheus: {url: "` + upstreamURL + `"}
+max_request_body_bytes: 64
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cfg
+}
+
+type upstreamRecorder struct {
+	srv   *httptest.Server
+	count int
+	last  *http.Request
+}
+
+func newUpstream(t *testing.T) *upstreamRecorder {
+	t.Helper()
+	u := &upstreamRecorder{}
+	u.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		u.count++
+		u.last = r
+		_, _ = w.Write([]byte(`{"status":"success"}`))
+	}))
+	t.Cleanup(u.srv.Close)
+	return u
+}
+
+func newGateway(t *testing.T) (*testoidc.Issuer, *upstreamRecorder, http.Handler) {
+	t.Helper()
+	iss := testoidc.New(t)
+	up := newUpstream(t)
+	cfg := testConfig(t, iss, up.srv.URL)
+	authn, err := auth.New(context.Background(), cfg.Auth)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := NewHandler(cfg, authn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return iss, up, h
+}
+
+func get(h http.Handler, target, token string) *httptest.ResponseRecorder {
+	r := httptest.NewRequest(http.MethodGet, target, nil)
+	if token != "" {
+		r.Header.Set("Authorization", "Bearer "+token)
+	}
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	return w
+}
+
+func TestHandler(t *testing.T) {
+	iss, up, h := newGateway(t)
+
+	if w := get(h, "/healthz", ""); w.Code != http.StatusOK {
+		t.Errorf("healthz: %d", w.Code)
+	}
+	if w := get(h, "/loki/api/v1/query?query=x", ""); w.Code != http.StatusUnauthorized {
+		t.Errorf("no token: %d", w.Code)
+	}
+	if w := get(h, "/unknown", ""); w.Code != http.StatusUnauthorized {
+		t.Errorf("unknown route without token: %d", w.Code)
+	}
+	if w := get(h, "/loki/api/v1/query?query=x", iss.Token(t, "eve", "other")); w.Code != http.StatusForbidden {
+		t.Errorf("no group: %d", w.Code)
+	}
+	if up.count != 0 {
+		t.Fatalf("forwarded %d requests", up.count)
+	}
+
+	if w := get(h, "/loki/api/v1/query?query=x", iss.Token(t, "alice", "team-a")); w.Code != http.StatusOK {
+		t.Errorf("loki: %d", w.Code)
+	}
+	if p := up.last.Header.Get("X-Prom-Label-Policy"); p != "prod:%7Bsystem=%22a%22%7D" {
+		t.Errorf("policy %q", p)
+	}
+	if w := get(h, "/prometheus/api/v1/query?query=up", iss.Token(t, "alice", "team-a")); w.Code != http.StatusOK {
+		t.Errorf("prometheus: %d", w.Code)
+	}
+	if q := up.last.URL.Query().Get("query"); q != `up{system="a"}` {
+		t.Errorf("query %q", q)
+	}
+	if w := get(h, "/prometheus/api/v1/query?query=up", iss.Token(t, "root", "platform")); w.Code != http.StatusOK {
+		t.Errorf("admin: %d", w.Code)
+	}
+	if q := up.last.URL.Query().Get("query"); q != "up" {
+		t.Errorf("admin query %q", q)
+	}
+}
+
+func TestBodyLimit(t *testing.T) {
+	iss, up, h := newGateway(t)
+	r := httptest.NewRequest(http.MethodPost, "/prometheus/api/v1/query", strings.NewReader("query="+strings.Repeat("x", 100)))
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	r.Header.Set("Authorization", "Bearer "+iss.Token(t, "alice", "team-a"))
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if w.Code != http.StatusBadRequest || up.count != 0 {
+		t.Fatalf("status %d, forwarded %d", w.Code, up.count)
+	}
+}
+
+func TestNewHandlerErrors(t *testing.T) {
+	iss := testoidc.New(t)
+	cfg := testConfig(t, iss, "http://x")
+	cfg.Loki.BearerTokenFile = filepath.Join(t.TempDir(), "missing")
+	if _, err := NewHandler(cfg, nil); err == nil {
+		t.Error("loki: no error")
+	}
+	cfg = testConfig(t, iss, "http://x")
+	cfg.Loki.Tenant = "a,b"
+	if _, err := NewHandler(cfg, nil); err == nil {
+		t.Error("loki tenant: no error")
+	}
+	cfg = testConfig(t, iss, "http://x")
+	cfg.Prometheus.BearerTokenFile = filepath.Join(t.TempDir(), "missing")
+	if _, err := NewHandler(cfg, nil); err == nil {
+		t.Error("prometheus: no error")
+	}
+}
+
+func TestServeMutualTLS(t *testing.T) {
+	certs := testcerts.Write(t)
+	cfg := &config.Config{Listen: "127.0.0.1:0", TLS: &config.ServerTLS{
+		CertFile: certs.ServerCert, KeyFile: certs.ServerKey, ClientCAFile: certs.CA,
+	}}
+	srv, err := NewServer(cfg, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("hello"))
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- Serve(ctx, srv, ln) }()
+
+	pem, err := os.ReadFile(certs.CA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool := x509.NewCertPool()
+	pool.AppendCertsFromPEM(pem)
+	clientCert, err := tls.LoadX509KeyPair(certs.ClientCert, certs.ClientKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	url := "https://" + ln.Addr().String() + "/"
+	client := func(certs ...tls.Certificate) *http.Client {
+		return &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{
+			TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: pool, Certificates: certs},
+		}}
+	}
+
+	resp, err := client(clientCert).Get(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status %d", resp.StatusCode)
+	}
+	if resp, err := client().Get(url); err == nil {
+		_ = resp.Body.Close()
+		t.Fatal("request without client certificate succeeded")
+	}
+
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("serve: %v", err)
+	}
+}
+
+func TestServeReturnsListenerError(t *testing.T) {
+	srv := &http.Server{ReadHeaderTimeout: time.Second}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = ln.Close()
+	if err := Serve(context.Background(), srv, ln); err == nil || errors.Is(err, http.ErrServerClosed) {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestNewServerErrors(t *testing.T) {
+	certs := testcerts.Write(t)
+	dir := t.TempDir()
+	notPEM := filepath.Join(dir, "x")
+	if err := os.WriteFile(notPEM, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tests := map[string]*config.ServerTLS{
+		"missing cert":    {CertFile: filepath.Join(dir, "missing"), KeyFile: certs.ServerKey},
+		"missing ca":      {CertFile: certs.ServerCert, KeyFile: certs.ServerKey, ClientCAFile: filepath.Join(dir, "missing")},
+		"ca without cert": {CertFile: certs.ServerCert, KeyFile: certs.ServerKey, ClientCAFile: notPEM},
+	}
+	for name, tlsCfg := range tests {
+		if _, err := NewServer(&config.Config{TLS: tlsCfg}, http.NotFoundHandler()); err == nil {
+			t.Errorf("%s: no error", name)
+		}
+	}
+}
+
+func TestRunFailsForUnreachableIssuer(t *testing.T) {
+	cfg := testConfig(t, testoidc.New(t), "http://x")
+	cfg.Listen = "127.0.0.1:0"
+	cfg.Auth.Issuer = "http://127.0.0.1:1"
+	if err := Run(context.Background(), cfg); err == nil {
+		t.Fatal("unreachable issuer: no error")
+	}
+}
+
+func TestRunServesUntilCancelled(t *testing.T) {
+	iss := testoidc.New(t)
+	up := newUpstream(t)
+	cfg := testConfig(t, iss, up.srv.URL)
+	cfg.Listen = "127.0.0.1:0"
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	if err := Run(ctx, cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg.Listen = "256.0.0.1:0"
+	if err := Run(context.Background(), cfg); err == nil {
+		t.Fatal("bad listen address: no error")
+	}
+	cfg.Listen = "127.0.0.1:0"
+	cfg.TLS = &config.ServerTLS{CertFile: "missing", KeyFile: "missing"}
+	if err := Run(context.Background(), cfg); err == nil {
+		t.Fatal("bad tls: no error")
+	}
+	cfg.TLS = nil
+	cfg.Loki.Tenant = "a,b"
+	if err := Run(context.Background(), cfg); err == nil {
+		t.Fatal("bad handler config: no error")
+	}
+}

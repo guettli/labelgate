@@ -1,0 +1,119 @@
+package config
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+const valid = `
+auth:
+  issuer: https://idp.example
+  audience: grafana
+policy:
+  label: system
+  groups:
+    team-a: [a]
+    team-b: [b, c]
+  admin_groups: [platform]
+loki:
+  url: https://loki.example
+  tenant: prod
+prometheus:
+  url: https://mimir.example/prometheus
+  tenant: prod
+  label: service
+`
+
+func TestParseValidAndDefaults(t *testing.T) {
+	c, err := Parse([]byte(valid))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Listen != ":8443" || c.MaxRequestBodyBytes != 1<<20 {
+		t.Errorf("defaults: listen=%q body=%d", c.Listen, c.MaxRequestBodyBytes)
+	}
+	if c.Auth.TokenHeader != "Authorization" || c.Auth.GroupsClaim != "groups" || c.Auth.UsernameClaim != "preferred_username" {
+		t.Errorf("auth defaults: %+v", c.Auth)
+	}
+	if c.Loki.Timeout != 5*time.Minute || c.Prometheus.Timeout != 5*time.Minute {
+		t.Errorf("timeout defaults: %v %v", c.Loki.Timeout, c.Prometheus.Timeout)
+	}
+	if got := c.LabelFor(c.Loki); got != "system" {
+		t.Errorf("LabelFor(loki) = %q", got)
+	}
+	if got := c.LabelFor(c.Prometheus); got != "service" {
+		t.Errorf("LabelFor(prometheus) = %q", got)
+	}
+}
+
+func TestParseErrors(t *testing.T) {
+	tests := []struct {
+		name, yaml, want string
+	}{
+		{"unknown key", valid + "unknown: 1\n", "field unknown not found"},
+		{"no issuer", strings.Replace(valid, "issuer: https://idp.example", "issuer: ''", 1), "auth.issuer is required"},
+		{"no audience", strings.Replace(valid, "audience: grafana", "audience: ''", 1), "auth.audience is required"},
+		{"bad label", strings.Replace(valid, "label: system", "label: 'sys-tem'", 1), "not a valid label name"},
+		{"bad upstream label", strings.Replace(valid, "label: service", "label: '1x'", 1), "prometheus: label"},
+		{"group without values", strings.Replace(valid, "team-a: [a]", "team-a: []", 1), "policy.groups.team-a: no label values"},
+		{"empty value", strings.Replace(valid, "team-a: [a]", "team-a: ['']", 1), "empty label value"},
+		{"admin and restricted", strings.Replace(valid, "admin_groups: [platform]", "admin_groups: [team-a]", 1), "both an admin group"},
+		{"loki without tenant", strings.Replace(valid, "url: https://loki.example\n  tenant: prod", "url: https://loki.example", 1), "loki: tenant is required"},
+		{"bad tenant", strings.Replace(valid, "url: https://loki.example\n  tenant: prod", "url: https://loki.example\n  tenant: 'a:b'", 1), "must not contain"},
+		{"empty tenant part", strings.Replace(valid, "url: https://loki.example\n  tenant: prod", "url: https://loki.example\n  tenant: 'a|'", 1), "empty tenant name"},
+		{"bad scheme", strings.Replace(valid, "https://loki.example", "ftp://loki.example", 1), "must start with http"},
+		{"no host", strings.Replace(valid, "https://loki.example", "http://", 1), "url has no host"},
+		{"query in url", strings.Replace(valid, "https://loki.example", "https://loki.example/?a=b", 1), "must not have a query"},
+		{"unparsable url", strings.Replace(valid, "https://loki.example", "'http://[::1'", 1), "invalid url"},
+		{"half client cert", valid + "  tls:\n    cert_file: c.pem\n", "cert_file and key_file must be set together"},
+		{"negative timeout", valid + "  timeout: -1s\n", "timeout must not be negative"},
+		{"server tls without key", valid + "tls:\n  cert_file: c.pem\n", "tls: cert_file and key_file are required"},
+		{"negative body", valid + "max_request_body_bytes: -1\n", "must not be negative"},
+		{"no upstream", "auth: {issuer: x, audience: y}\npolicy: {label: system, admin_groups: [a]}\n", "configure at least one"},
+		{"no groups", "auth: {issuer: x, audience: y}\npolicy: {label: system}\nprometheus: {url: 'http://p'}\n", "no groups and no admin_groups"},
+		{"empty group name", strings.Replace(valid, "team-a: [a]", "'': [a]", 1), "empty group name"},
+		{"not yaml", "[", "parse config"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := Parse([]byte(tt.yaml))
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("got %v, want error containing %q", err, tt.want)
+			}
+		})
+	}
+}
+
+func TestLoad(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "labelgate.yaml")
+	if err := os.WriteFile(p, []byte(valid), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(p); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(p + ".missing"); err == nil {
+		t.Fatal("missing file: no error")
+	}
+}
+
+func TestTenants(t *testing.T) {
+	got, err := Tenants("a|b")
+	if err != nil || len(got) != 2 || got[0] != "a" || got[1] != "b" {
+		t.Fatalf("Tenants(a|b) = %v, %v", got, err)
+	}
+	for _, bad := range []string{"", "a,b", "a b", "a\tb", "x|"} {
+		if _, err := Tenants(bad); err == nil {
+			t.Errorf("Tenants(%q): no error", bad)
+		}
+	}
+}
+
+func TestExampleConfigIsValid(t *testing.T) {
+	if _, err := Load("../../labelgate.example.yaml"); err != nil {
+		t.Fatal(err)
+	}
+}

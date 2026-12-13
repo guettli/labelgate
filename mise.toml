@@ -1,0 +1,17 @@
+# Tool versions for development and CI. CI installs exactly these with
+# jdx/mise-action, so a green local run means the same as a green CI run.
+# Renovate keeps them up to date.
+
+[tools]
+go = "1.27.5"
+golangci-lint = "2.16.0"
+prek = "0.6.1"
+task = "3.55.0"
+betterleaks = "1.10.1"
+
+# Real backends for the integration tests (`task test-integration`).
+"aqua:prometheus/prometheus" = "3.17.0"
+# Loki 4 is not in the mise registry yet, so take the release asset from
+# GitHub. The asset name is per platform; only linux-amd64 is pinned, which
+# is what CI runs on. On other platforms set LOKI_BINARY instead.
+"github:grafana/loki" = { version = "4.0.0-rc.6", asset_pattern = "loki-linux-amd64.zip", bin = "loki" }

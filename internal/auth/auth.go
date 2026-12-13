@@ -1,0 +1,115 @@
+// Package auth validates the OIDC token of a request and extracts the user's
+// groups.
+package auth
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+
+	"github.com/coreos/go-oidc/v3/oidc"
+
+	"github.com/guettli/labelgate/internal/config"
+)
+
+// Identity is an authenticated user.
+type Identity struct {
+	Username string
+	Groups   []string
+}
+
+// Authenticator validates tokens.
+type Authenticator struct {
+	verifier      *oidc.IDTokenVerifier
+	header        string
+	groupsClaim   string
+	usernameClaim string
+}
+
+// New fetches the issuer's discovery document and keys. The keys are
+// refreshed by go-oidc when an unknown key ID shows up.
+func New(ctx context.Context, cfg config.Auth) (*Authenticator, error) {
+	provider, err := oidc.NewProvider(ctx, cfg.Issuer)
+	if err != nil {
+		return nil, fmt.Errorf("oidc discovery for %s: %w", cfg.Issuer, err)
+	}
+	return &Authenticator{
+		verifier:      provider.Verifier(&oidc.Config{ClientID: cfg.Audience}),
+		header:        cfg.TokenHeader,
+		groupsClaim:   cfg.GroupsClaim,
+		usernameClaim: cfg.UsernameClaim,
+	}, nil
+}
+
+// ErrNoToken is returned when the request carries no token.
+var ErrNoToken = errors.New("no token")
+
+// Authenticate validates the token of r: signature, issuer, audience and
+// expiry.
+func (a *Authenticator) Authenticate(ctx context.Context, r *http.Request) (Identity, error) {
+	raw := r.Header.Get(a.header)
+	if strings.EqualFold(a.header, "Authorization") {
+		scheme, token, ok := strings.Cut(raw, " ")
+		if !ok || !strings.EqualFold(scheme, "Bearer") {
+			return Identity{}, ErrNoToken
+		}
+		raw = token
+	}
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return Identity{}, ErrNoToken
+	}
+	tok, err := a.verifier.Verify(ctx, raw)
+	if err != nil {
+		return Identity{}, err
+	}
+	var claims map[string]any
+	if err := tok.Claims(&claims); err != nil {
+		return Identity{}, err
+	}
+	groups, err := stringList(claims[a.groupsClaim])
+	if err != nil {
+		return Identity{}, fmt.Errorf("claim %q: %w", a.groupsClaim, err)
+	}
+	username, _ := claims[a.usernameClaim].(string)
+	if username == "" {
+		username = tok.Subject
+	}
+	return Identity{Username: username, Groups: groups}, nil
+}
+
+// stringList reads a claim that is a list of strings. A missing claim is an
+// empty list; any other type is an error rather than a guess.
+func stringList(v any) ([]string, error) {
+	switch v := v.(type) {
+	case nil:
+		return nil, nil
+	case []any:
+		out := make([]string, 0, len(v))
+		for _, e := range v {
+			s, ok := e.(string)
+			if !ok {
+				return nil, fmt.Errorf("list element %v is not a string", e)
+			}
+			out = append(out, s)
+		}
+		return out, nil
+	default:
+		return nil, fmt.Errorf("expected a list of strings, got %T", v)
+	}
+}
+
+type identityKey struct{}
+
+// WithIdentity stores id in ctx.
+func WithIdentity(ctx context.Context, id Identity) context.Context {
+	return context.WithValue(ctx, identityKey{}, id)
+}
+
+// FromContext returns the identity stored by WithIdentity.
+func FromContext(ctx context.Context) (Identity, bool) {
+	id, ok := ctx.Value(identityKey{}).(Identity)
+	return id, ok
+}

@@ -1,0 +1,47 @@
+# Tasks for development and CI. Tools come from mise.toml: run `mise install`
+# once, then `task setup`.
+version: "3"
+
+vars:
+  # Coverage of unit and integration tests together must stay above this.
+  COVERAGE_MIN: 95
+
+tasks:
+  setup:
+    desc: Install the tools and the git hooks
+    cmds:
+      - mise install
+      - prek install
+
+  lint:
+    desc: Run golangci-lint (also on the integration tests)
+    cmds:
+      - golangci-lint run --build-tags integration ./...
+
+  test:
+    desc: Fast unit tests
+    cmds:
+      - go test -race ./...
+
+  test-integration:
+    desc: Unit and integration tests against real Loki 4 and Prometheus
+    cmds:
+      - go test -race -tags integration -count=1 ./...
+
+  coverage:
+    desc: All tests with coverage; fails below COVERAGE_MIN percent
+    cmds:
+      - scripts/coverage.sh {{.COVERAGE_MIN}}
+
+  vuln:
+    desc: Check dependencies for known vulnerabilities
+    cmds:
+      - go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+
+  check:
+    desc: Everything CI runs
+    cmds:
+      - task: lint
+      - task: coverage
+      - task: vuln
+      - prek run --all-files

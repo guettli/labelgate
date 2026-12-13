@@ -1,0 +1,221 @@
+# labelgate
+
+Label-based access control for Grafana's logs and metrics, without Grafana
+Enterprise.
+
+labelgate is an authenticating gateway between Grafana and your backends. It
+validates the user's OIDC token, looks up the user's groups, and lets each
+group read only the logs and metrics whose label (for example `system`) has
+one of the group's values:
+
+```text
+                 mTLS + user's OIDC token                      policy header (Loki 4)
+  Grafana  ─────────────────────────────────▶  labelgate  ───────────────────────────▶  Loki 4
+ (data source                                  - validate token                         (lbac.enabled)
+  per backend)                                 - groups → allowed values
+                                               - allowlist of routes        rewritten PromQL
+                                                                         ───────────────────▶  Prometheus /
+                                                                                                Thanos / Mimir
+```
+
+Members of `team-a` see `{system="system-a"}`, members of `team-a` and
+`team-b` see `{system=~"system-a|system-b"}`, admins see everything, and a
+user without a configured group gets 403.
+
+> **Status:** early. Loki 4 is still a release candidate (tested against
+> 4.0.0-rc.6). Not yet used in production.
+
+## How it works
+
+### Logs: Loki 4 filters
+
+Loki 4 has built-in label-based access control. With `lbac.enabled: true`
+Loki reads a policy from the `X-Prom-Label-Policy` request header and filters
+streams itself, in every component that reads data.
+
+labelgate does **not** rewrite LogQL. It sets `X-Scope-OrgID` to the
+configured tenant and `X-Prom-Label-Policy` to the user's policy, and forwards
+the query unchanged. Only GET requests on routes Loki is verified to filter
+are forwarded:
+
+| Forwarded | Refused (404/405) |
+|---|---|
+| `query`, `query_range` | `tail` (Loki does not filter it) |
+| `labels`, `label/{name}/values` | `patterns` (the pattern ingester ignores the policy) |
+| `series` | `push`, `delete`, rules, admin and config routes |
+| `index/stats`, `index/volume`, `index/volume_range` | POST on any route |
+| `detected_labels`, `detected_fields`, `detected_field/{name}/values` | anything not on the left |
+
+`status/buildinfo` is forwarded without a policy, because Grafana reads it to
+detect Loki's features.
+
+Loki must run with authentication and LBAC enabled:
+
+```yaml
+auth_enabled: true
+lbac:
+  enabled: true
+```
+
+Without `lbac.enabled`, Loki ignores the header and every user sees
+everything. Make sure that Loki is reachable only through labelgate, for
+example with mTLS between labelgate and Loki.
+
+### Metrics: labelgate rewrites the query
+
+No open-source metrics backend enforces a label policy per request, so for
+metrics labelgate rewrites the request. It uses the enforcer from
+[prom-label-proxy](https://github.com/prometheus-community/prom-label-proxy),
+which parses PromQL with the Prometheus parser and adds the user's matcher to
+every selector:
+
+```text
+sum(rate(http_requests_total[5m]))  →  sum(rate(http_requests_total{system=~"a|b"}[5m]))
+```
+
+A query for a value the user may not read (`{system="c"}`) is an error, not an
+empty result. The request sent upstream is rebuilt from an allowlist of
+parameters, so a parameter labelgate does not enforce never reaches the
+backend.
+
+| Route (below `/prometheus`) | Enforcement |
+|---|---|
+| `/api/v1/query`, `/query_range`, `/query_exemplars` | rewrite the PromQL |
+| `/api/v1/series`, `/labels`, `/label/{name}/values` | enforce every `match[]`, add one if missing |
+| `/api/v1/status/buildinfo` | forwarded, no data |
+| everything else (`metadata`, `status/tsdb`, `targets`, `rules`, `alerts`, `federate`, remote read, admin) | refused |
+
+It works with every backend that speaks the Prometheus HTTP API:
+
+| Backend | Notes |
+|---|---|
+| Prometheus | tested in CI |
+| Thanos Query | same API |
+| Mimir, Cortex | set `tenant`, use the `/prometheus` base path in `url` |
+| VictoriaMetrics | PromQL only: queries using MetricsQL-only syntax are refused |
+
+## The policy model
+
+```yaml
+policy:
+  label: system
+  groups:
+    team-a: [system-a]
+    team-b: [system-b, system-c]
+  admin_groups: [platform]
+```
+
+There is exactly one label name. A user's allowed values are the union of the
+values of all their groups. Because every group restricts the same label, the
+union of several groups is one exact selector, `system=~"system-a|system-b"`,
+for logs and metrics alike. Values are regex-quoted, so `a.b` does not match
+`axb`.
+
+This is deliberately less flexible than rules over several labels. A single
+LogQL or PromQL selector cannot express "(team=a and env=prod) or (team=b and
+env=dev)", and merging such rules into one selector widens or narrows access
+in ways nobody configured. If you need several dimensions, put a combined
+value into one label when you ingest the data (`system="team-a-prod"`).
+
+The label must be on every stream and series, set by a component you trust:
+the log collector, the scrape config or the remote-write pipeline, not the
+application. Whoever can write data can label it as another group, so the
+write path needs its own access control. Data without the label is visible
+only to admins.
+
+## Why not lgtm-lbac-proxy?
+
+[lgtm-lbac-proxy](https://github.com/kaiko-ai/lgtm-lbac-proxy) (and its
+ancestor multena-proxy) solve the same problem, and we started by extending
+it. We built labelgate instead, for these reasons:
+
+- **Flat list of rules.** When a user is in several groups, lgtm-lbac-proxy
+  merges the policies of all groups into one flat list of rules. Which rules
+  belonged together in one group is lost, and the merged list does not mean
+  the same as "group A or group B" once a group has more than one rule.
+  labelgate's model (one label, a set of values per group) makes the union of
+  groups exact by construction.
+- **Rewriting LogQL.** lgtm-lbac-proxy rewrites every LogQL query in the
+  proxy. With Loki 4, Loki enforces the policy itself, in every component
+  that reads data. labelgate forwards the query unchanged and only refuses
+  the routes Loki does not filter, so there is no LogQL parser in the
+  security boundary.
+- **Scope.** labelgate does logs and metrics, one auth method (OIDC) and
+  little else. Less code in the security boundary is easier to review and to
+  test against the real backends.
+
+## Configuration
+
+See [labelgate.example.yaml](labelgate.example.yaml). Check a file with:
+
+```sh
+labelgate -check -config labelgate.yaml
+```
+
+Unknown keys are an error. The configuration is read once at start; restart
+labelgate (roll the pods) to change it.
+
+### Grafana
+
+Create one data source per backend, both pointing at labelgate:
+
+- Loki data source URL: `https://labelgate:8443`
+- Prometheus data source URL: `https://labelgate:8443/prometheus`
+- Enable **Forward OAuth Identity**, so Grafana sends the user's token.
+  The default `token_header: Authorization` validates the access token; use
+  `X-ID-Token` to validate the ID token instead.
+- With `tls.client_ca_file` set, add Grafana's client certificate under
+  **TLS Client Auth**.
+
+Grafana-managed alert and recording rules run without a user token. Give them
+their own data source, which talks to the backend directly or through
+labelgate with an admin identity.
+
+## Security model
+
+- Every request except `/healthz` needs a valid token: signature, issuer,
+  audience and expiry are checked. The groups claim must be a list of strings.
+- Fail closed: unknown routes, unknown groups, POST on Loki and parse errors
+  are refused.
+- The upstream request carries only an allowlist of the client's headers
+  (`Accept`, `Accept-Encoding`, `Content-Type`, `User-Agent`, trace context).
+  `X-Scope-OrgID`, `X-Prom-Label-Policy` and `Authorization` are always set by
+  labelgate. They are set after hop-by-hop headers are removed, so a client
+  cannot strip them with `Connection: X-Prom-Label-Policy`.
+- Request bodies are limited (`max_request_body_bytes`, default 1 MiB).
+- No hot reload, so a request never sees half-updated configuration.
+
+Report vulnerabilities as described in [SECURITY.md](SECURITY.md).
+
+## Known limitations
+
+- Loki 4 is a release candidate, and the route allowlist is verified
+  against 4.0.0-rc.6. Re-check it when upgrading Loki.
+- Live tail and the patterns tab of Grafana's Logs Drilldown do not work,
+  because Loki does not filter them.
+- Metric metadata (`/api/v1/metadata`) is refused, so Grafana shows no help
+  texts for metrics.
+- Traces (Tempo) are not supported yet.
+
+## Development
+
+Tools are pinned in [mise.toml](mise.toml), including the Loki and Prometheus
+binaries the integration tests run against.
+
+```sh
+mise install
+task setup             # tools and the prek git hooks
+task test              # unit tests
+task test-integration  # unit + integration tests against real Loki 4 and Prometheus
+task coverage          # all tests; fails below 95 % coverage
+task lint
+task check             # everything CI runs
+```
+
+The integration tests start real Loki and Prometheus processes, push data
+for three systems, and check through labelgate what each user can read,
+including spoofed headers, refused routes and data flushed to Loki's store.
+The OIDC issuer in the tests is an in-process issuer with real RS256 keys.
+
+Dependencies, tool versions and GitHub Actions are kept up to date by
+[Renovate](renovate.json5).
