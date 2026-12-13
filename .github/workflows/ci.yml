@@ -34,12 +34,12 @@ jobs:
         run: task vuln
 
   test:
-    name: Tests against real Loki and Prometheus, with coverage
+    name: Tests against real backends, with coverage
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
-      # Also installs Loki 4 and Prometheus for the integration tests.
+      # Also installs Loki, Prometheus, Thanos and Mimir for the integration tests.
       - uses: jdx/mise-action@v5
       - name: Unit and integration tests, coverage gate
         run: task coverage

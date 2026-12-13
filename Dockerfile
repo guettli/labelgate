@@ -13,7 +13,8 @@ RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
 # Static binary on distroless: no shell, no package manager, non-root.
 FROM gcr.io/distroless/static-debian12:nonroot
 COPY --from=build /labelgate /labelgate
-USER nonroot:nonroot
+# Numeric, so Kubernetes can check runAsNonRoot (distroless "nonroot").
+USER 65532:65532
 EXPOSE 8443
 ENTRYPOINT ["/labelgate"]
 CMD ["-config", "/etc/labelgate/labelgate.yaml"]

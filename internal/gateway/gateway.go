@@ -53,7 +53,7 @@ func NewHandler(cfg *config.Config, authn Authenticator) (http.Handler, error) {
 		if err != nil {
 			return nil, fmt.Errorf("prometheus: %w", err)
 		}
-		prom.New(p, cfg.Prometheus.Tenant, cfg.LabelFor(cfg.Prometheus), accessFromRequest).Register(mux)
+		prom.New(p, cfg.Prometheus.Tenant, cfg.LabelFor(cfg.Prometheus), cfg.MaxQueryBytes, accessFromRequest).Register(mux)
 	}
 
 	resolver := policy.NewResolver(cfg.Policy)
@@ -70,7 +70,7 @@ func NewHandler(cfg *config.Config, authn Authenticator) (http.Handler, error) {
 	root.Handle("GET /metrics", m.handler())
 	root.Handle("/", protected)
 	if cfg.TLS != nil && cfg.TLS.ClientCAFile != "" {
-		return requireClientCert(root), nil
+		return requireClientCert(m, root), nil
 	}
 	return root, nil
 }
@@ -78,9 +78,13 @@ func NewHandler(cfg *config.Config, authn Authenticator) (http.Handler, error) {
 // requireClientCert refuses requests without a verified client certificate,
 // except /healthz: Kubernetes probes cannot present one. The TLS listener
 // verifies a certificate if one is given (see NewServer).
-func requireClientCert(next http.Handler) http.Handler {
+func requireClientCert(m *metrics, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/healthz" && (r.TLS == nil || len(r.TLS.VerifiedChains) == 0) {
+			m.denied.WithLabelValues(reasonNoClientCert).Inc()
+			m.observe(r.URL.Path, http.StatusUnauthorized, 0)
+			slog.InfoContext(r.Context(), "request", "method", r.Method, "path", r.URL.Path,
+				"status", http.StatusUnauthorized, "denied", reasonNoClientCert)
 			http.Error(w, "client certificate required", http.StatusUnauthorized)
 			return
 		}
@@ -146,7 +150,9 @@ func NewServer(cfg *config.Config, handler http.Handler) (*http.Server, error) {
 		Addr:              cfg.Listen,
 		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,
-		IdleTimeout:       2 * time.Minute,
+		// Request bodies are small; do not let a client trickle one.
+		ReadTimeout: time.Minute,
+		IdleTimeout: 2 * time.Minute,
 	}
 	if cfg.TLS == nil {
 		return srv, nil
@@ -211,6 +217,9 @@ func Run(ctx context.Context, cfg *config.Config) error {
 	ln, err := (&net.ListenConfig{}).Listen(ctx, "tcp", cfg.Listen)
 	if err != nil {
 		return err
+	}
+	if srv.TLSConfig == nil {
+		slog.WarnContext(ctx, "no tls configured: serving plain HTTP, which is meant for local tests only")
 	}
 	slog.InfoContext(ctx, "labelgate listening", "addr", ln.Addr().String(), "tls", srv.TLSConfig != nil,
 		"loki", cfg.Loki != nil, "prometheus", cfg.Prometheus != nil)

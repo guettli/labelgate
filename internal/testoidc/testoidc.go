@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -23,6 +24,8 @@ const Audience = "grafana"
 type Issuer struct {
 	URL    string
 	signer jose.Signer
+	// KeyFetches counts requests for the signing keys.
+	KeyFetches atomic.Int64
 }
 
 // New starts an issuer that is closed when the test ends.
@@ -52,6 +55,7 @@ func New(t testing.TB) *Issuer {
 		})
 	})
 	mux.HandleFunc("/keys", func(w http.ResponseWriter, _ *http.Request) {
+		iss.KeyFetches.Add(1)
 		writeJSON(w, jose.JSONWebKeySet{Keys: []jose.JSONWebKey{{Key: &key.PublicKey, KeyID: "k1", Algorithm: "RS256", Use: "sig"}}})
 	})
 	return iss

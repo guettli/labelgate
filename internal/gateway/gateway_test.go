@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -225,6 +226,19 @@ func TestServeMutualTLS(t *testing.T) {
 	}
 	if got := status("/healthz"); got != http.StatusOK {
 		t.Errorf("healthz without client cert: %d", got)
+	}
+	// The rejections are counted; /metrics itself needs the certificate.
+	c := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{
+		TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: pool, Certificates: []tls.Certificate{clientCert}},
+	}}
+	resp, err := c.Get(base + "/metrics")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if !strings.Contains(string(body), `labelgate_denied_total{reason="no_client_certificate"} 2`) {
+		t.Errorf("no_client_certificate not counted:\n%s", body)
 	}
 	if got := status(query, otherCert); got != -1 {
 		t.Errorf("cert from another CA: %d", got)

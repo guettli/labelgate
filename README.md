@@ -46,6 +46,7 @@ are forwarded:
 | `index/stats`, `index/volume`, `index/volume_range` | POST on any route |
 | `detected_labels`, `detected_fields`, `detected_field/{name}/values` | anything not on the left |
 
+(HEAD requests match the GET routes; Loki answers them with 405.)
 `status/buildinfo` is forwarded without a policy, because Grafana reads it to
 detect Loki's features.
 
@@ -206,20 +207,30 @@ labelgate with an admin identity.
   `X-Scope-OrgID`, `X-Prom-Label-Policy` and `Authorization` are always set by
   labelgate. They are set after hop-by-hop headers are removed, so a client
   cannot strip them with `Connection: X-Prom-Label-Policy`.
-- Request bodies are limited (`max_request_body_bytes`, default 1 MiB).
+- Request bodies are limited (`max_request_body_bytes`, default 256 KiB),
+  and so is each PromQL query and `match[]` selector (`max_query_bytes`,
+  default 16 KiB, and at most 64 levels of brackets): labelgate parses them,
+  and parsing time grows faster than their length. Parsing runs on at most
+  as many requests at once as there are CPUs.
+- Requests to the identity provider have a timeout and are rate-limited, so
+  forged tokens cannot make labelgate flood it with key refreshes.
+- Without a `tls` block labelgate serves plain HTTP and logs a warning.
 - No hot reload, so a request never sees half-updated configuration.
 
 Report vulnerabilities as described in [SECURITY.md](SECURITY.md).
 
 ## Observability
 
-`/metrics` serves labelgate's own metrics in the Prometheus format:
+`/metrics` serves labelgate's own metrics in the Prometheus format. It needs
+no token, but with `tls.client_ca_file` set it needs a client certificate
+like every other route, so the scraping Prometheus needs a certificate from
+that CA.
 
 | Metric | Labels |
 |---|---|
 | `labelgate_requests_total` | `backend` (`loki`, `prometheus`, `other`), `code` |
 | `labelgate_request_duration_seconds` | `backend` |
-| `labelgate_denied_total` | `reason` (`unauthenticated`, `no_group`) |
+| `labelgate_denied_total` | `reason` (`unauthenticated`, `no_group`, `no_client_certificate`) |
 
 Every request is logged as JSON with the user, the allowed values, the status
 and, for refused requests, the reason (`denied`).
@@ -232,6 +243,8 @@ and, for refused requests, the reason (`denied`).
   because Loki does not filter them.
 - Metric metadata (`/api/v1/metadata`) is refused, so Grafana shows no help
   texts for metrics.
+- Experimental PromQL functions and syntax (for example `info()`) are
+  refused, because the parser runs with Prometheus' default options.
 - Traces (Tempo) are not supported yet.
 
 ## Development
@@ -256,8 +269,10 @@ labelgate what each user can read, including spoofed headers, refused routes,
 other tenants and data flushed to Loki's store.
 The OIDC issuer in the tests is an in-process issuer with real RS256 keys.
 
-Dependencies, tool versions and GitHub Actions are kept up to date by
-[Renovate](renovate.json5).
+Dependencies, tool versions, GitHub Actions and the container base images are
+kept up to date by [Renovate](renovate.json5), which runs as a GitHub Actions
+workflow ([renovate.yml](.github/workflows/renovate.yml)) with the
+`RENOVATE_TOKEN` repository secret.
 
 ## License
 

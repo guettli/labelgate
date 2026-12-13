@@ -41,7 +41,7 @@ func setup(t *testing.T, tenant string, access *policy.Access) (*http.ServeMux, 
 		return *access, true
 	}
 	mux := http.NewServeMux()
-	New(p, tenant, "system", accessFn).Register(mux)
+	New(p, tenant, "system", 4096, accessFn).Register(mux)
 	return mux, &got
 }
 
@@ -227,5 +227,64 @@ func TestBuildInfo(t *testing.T) {
 	r := (*got)[0]
 	if r.path != "/mimir/api/v1/status/buildinfo" || len(r.query) != 0 || r.header.Get(TenantHeader) != "prod" {
 		t.Fatalf("%+v", r)
+	}
+}
+
+func TestSizeLimits(t *testing.T) {
+	mux, got := setup(t, "", restricted)
+	deep := strings.Repeat("(", MaxNesting+1) + "up" + strings.Repeat(")", MaxNesting+1)
+	tests := map[string]string{
+		"long query": Prefix + "/api/v1/query?query=" + url.QueryEscape("up+"+strings.Repeat("up+", 2000)+"up"),
+		"deep query": Prefix + "/api/v1/query?query=" + url.QueryEscape(deep),
+		"long match": Prefix + "/api/v1/series?match[]=" + url.QueryEscape(`{job="`+strings.Repeat("x", 5000)+`"}`),
+	}
+	for name, target := range tests {
+		if w := do(t, mux, http.MethodGet, target, nil); w.Code != http.StatusBadRequest {
+			t.Errorf("%s: status %d", name, w.Code)
+		}
+	}
+	// Brackets inside string literals do not count.
+	ok := `up{job="` + strings.Repeat("(", MaxNesting+5) + `"}`
+	if w := do(t, mux, http.MethodGet, Prefix+"/api/v1/query?query="+url.QueryEscape(ok), nil); w.Code != http.StatusOK {
+		t.Errorf("brackets in a string: status %d: %s", w.Code, w.Body)
+	}
+	if len(*got) != 1 {
+		t.Fatalf("forwarded %d", len(*got))
+	}
+}
+
+func TestNesting(t *testing.T) {
+	tests := map[string]int{
+		`up`:               0,
+		`sum(rate(x[5m]))`: 3,
+		`x{a="(("}`:        1,
+		`x{a='\'(('}`:      1,
+		"x{a=`\\`}":        1,
+		`x{a="\"("}`:       1,
+		`((a))`:            2,
+	}
+	for in, want := range tests {
+		if got := nesting(in); got != want {
+			t.Errorf("nesting(%q) = %d, want %d", in, got, want)
+		}
+	}
+}
+
+func TestPostContentTypeIsEnforced(t *testing.T) {
+	mux, got := setup(t, "", restricted)
+	r := httptest.NewRequest(http.MethodPost, Prefix+"/api/v1/labels", strings.NewReader(""))
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	r.Header.Set("Connection", "Content-Type")
+	w := httptest.NewRecorder()
+	mux.ServeHTTP(w, r)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status %d", w.Code)
+	}
+	last := (*got)[0]
+	if ct := last.header.Get("Content-Type"); ct != "application/x-www-form-urlencoded" {
+		t.Errorf("content type %q", ct)
+	}
+	if m := last.body.Get("match[]"); m != `{system=~"a|b"}` {
+		t.Errorf("match[] %q", m)
 	}
 }

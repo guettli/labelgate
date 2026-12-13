@@ -38,7 +38,7 @@ func newMetrics() *metrics {
 	}
 	m.registry.MustRegister(m.requests, m.duration, m.denied,
 		collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
-	for _, r := range []string{reasonUnauthenticated, reasonNoGroup} {
+	for _, r := range []string{reasonUnauthenticated, reasonNoGroup, reasonNoClientCert} {
 		m.denied.WithLabelValues(r)
 	}
 	return m
@@ -48,6 +48,7 @@ func newMetrics() *metrics {
 const (
 	reasonUnauthenticated = "unauthenticated"
 	reasonNoGroup         = "no_group"
+	reasonNoClientCert    = "no_client_certificate"
 )
 
 func (m *metrics) handler() http.Handler {

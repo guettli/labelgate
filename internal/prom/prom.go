@@ -11,9 +11,11 @@ package prom
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"runtime"
 	"strings"
 
 	"github.com/prometheus-community/prom-label-proxy/injectproxy"
@@ -84,15 +86,27 @@ type AccessFunc func(r *http.Request) (policy.Access, bool)
 
 // Handler serves the metrics routes.
 type Handler struct {
-	proxy  http.Handler
-	tenant string
-	label  string
-	access AccessFunc
+	proxy         http.Handler
+	tenant        string
+	label         string
+	access        AccessFunc
+	maxQueryBytes int
+	// parsing limits concurrent PromQL parsing, which is CPU-bound and
+	// superlinear in the query size, to the number of CPUs.
+	parsing chan struct{}
 }
 
-// New returns a Handler. tenant may be empty.
-func New(proxy http.Handler, tenant, label string, access AccessFunc) *Handler {
-	return &Handler{proxy: proxy, tenant: tenant, label: label, access: access}
+// MaxNesting is the deepest nesting of (, [ and { accepted in a query.
+const MaxNesting = 64
+
+// New returns a Handler. tenant may be empty. Queries and selectors longer
+// than maxQueryBytes are refused before they are parsed.
+func New(proxy http.Handler, tenant, label string, maxQueryBytes int, access AccessFunc) *Handler {
+	return &Handler{
+		proxy: proxy, tenant: tenant, label: label, access: access,
+		maxQueryBytes: maxQueryBytes,
+		parsing:       make(chan struct{}, runtime.GOMAXPROCS(0)),
+	}
 }
 
 // Register adds the routes to mux.
@@ -147,7 +161,17 @@ func (h *Handler) serve(rt route) http.HandlerFunc {
 			// read is an error instead of silently returning nothing.
 			enforcer = injectproxy.NewPromQLEnforcer(true, m)
 		}
+		if err := checkSizes(r.Form, rt.params, h.maxQueryBytes); err != nil {
+			apiError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		select {
+		case h.parsing <- struct{}{}:
+		case <-r.Context().Done():
+			return
+		}
 		out, err := rebuild(r.Form, rt.params, enforcer, matcher)
+		<-h.parsing
 		if err != nil {
 			apiError(w, http.StatusBadRequest, err.Error())
 			return
@@ -156,18 +180,67 @@ func (h *Handler) serve(rt route) http.HandlerFunc {
 		r.URL.Path = strings.TrimPrefix(r.URL.Path, Prefix)
 		r.URL.RawPath = ""
 		encoded := out.Encode()
+		hdr := h.headers()
 		if r.Method == http.MethodPost {
 			r.URL.RawQuery = ""
 			r.ContentLength = int64(len(encoded))
 			r.Body = io.NopCloser(strings.NewReader(encoded))
-			r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			// Set with the enforced headers, after hop-by-hop removal:
+			// a client sending "Connection: Content-Type" would otherwise
+			// make the backend ignore the rebuilt body, and with it the
+			// injected match[].
+			hdr.Set("Content-Type", "application/x-www-form-urlencoded")
 		} else {
 			r.URL.RawQuery = encoded
 			r.Body = http.NoBody
 			r.ContentLength = 0
 		}
-		h.proxy.ServeHTTP(w, upstream.WithHeaders(r, h.headers()))
+		h.proxy.ServeHTTP(w, upstream.WithHeaders(r, hdr))
 	}
+}
+
+// checkSizes refuses query and selector values that are too long or too
+// deeply nested, before they reach the parser.
+func checkSizes(in url.Values, params map[string]paramKind, maxBytes int) error {
+	for name, kind := range params {
+		if kind == plain {
+			continue
+		}
+		for _, v := range in[name] {
+			if len(v) > maxBytes {
+				return fmt.Errorf("parameter %s is longer than %d bytes", name, maxBytes)
+			}
+			if nesting(v) > MaxNesting {
+				return fmt.Errorf("parameter %s is nested deeper than %d levels", name, MaxNesting)
+			}
+		}
+	}
+	return nil
+}
+
+// nesting returns the deepest nesting of brackets outside string literals.
+func nesting(s string) int {
+	depth, deepest := 0, 0
+	var quote byte
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case quote != 0:
+			if c == '\\' && quote != '`' {
+				i++
+			} else if c == quote {
+				quote = 0
+			}
+		case c == '"' || c == '\'' || c == '`':
+			quote = c
+		case c == '(' || c == '[' || c == '{':
+			depth++
+			deepest = max(deepest, depth)
+		case c == ')' || c == ']' || c == '}':
+			depth--
+		}
+	}
+	return deepest
 }
 
 // rebuild returns the parameters to send upstream: only those listed in

@@ -31,8 +31,12 @@ type Config struct {
 	// Prometheus is the metrics upstream (Prometheus, Thanos, Mimir, ...).
 	// Optional.
 	Prometheus *Upstream `yaml:"prometheus"`
-	// MaxRequestBodyBytes limits request bodies. Default 1 MiB.
+	// MaxRequestBodyBytes limits request bodies. Default 256 KiB.
 	MaxRequestBodyBytes int64 `yaml:"max_request_body_bytes"`
+	// MaxQueryBytes limits each PromQL query and match[] selector, which
+	// labelgate parses. Parsing time grows faster than the query length.
+	// Default 16 KiB.
+	MaxQueryBytes int `yaml:"max_query_bytes"`
 }
 
 // ServerTLS configures the listener's TLS.
@@ -135,7 +139,10 @@ func (c *Config) setDefaults() {
 		c.Listen = ":8443"
 	}
 	if c.MaxRequestBodyBytes == 0 {
-		c.MaxRequestBodyBytes = 1 << 20
+		c.MaxRequestBodyBytes = 256 << 10
+	}
+	if c.MaxQueryBytes == 0 {
+		c.MaxQueryBytes = 16 << 10
 	}
 	if c.Auth.TokenHeader == "" {
 		c.Auth.TokenHeader = "Authorization"
@@ -175,6 +182,9 @@ func (c *Config) Validate() error {
 	}
 	if c.MaxRequestBodyBytes < 0 {
 		add("max_request_body_bytes must not be negative")
+	}
+	if c.MaxQueryBytes < 0 {
+		add("max_query_bytes must not be negative")
 	}
 
 	if !labelNameRE.MatchString(c.Policy.Label) {

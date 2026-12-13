@@ -10,9 +10,9 @@
   postUpdateOptions: ["gomodTidy", "gomodUpdateImportPaths"],
   // Hook revisions in .pre-commit-config.yaml (run by prek).
   "pre-commit": { enabled: true },
-  // mise.toml (tools, including the Loki and Prometheus used by the
-  // integration tests), go.mod and GitHub Actions are found by the default
-  // managers.
+  // mise.toml (tools, including the backends used by the integration
+  // tests), go.mod, the Dockerfile and GitHub Actions are found by the
+  // default managers.
   customManagers: [
     {
       // `go run module@version` in Taskfile.yml.

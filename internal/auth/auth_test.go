@@ -106,3 +106,27 @@ func TestIdentityContext(t *testing.T) {
 		t.Fatalf("got %+v %v", id, ok)
 	}
 }
+
+func TestForgedTokensDoNotFloodTheIssuer(t *testing.T) {
+	iss := testoidc.New(t)
+	forger := testoidc.New(t) // same key ID "k1", different key
+	a := newAuth(t, iss, "Authorization")
+	if _, err := a.Authenticate(context.Background(), request("Authorization", "Bearer "+iss.Token(t, "alice", "team-a"))); err != nil {
+		t.Fatal(err)
+	}
+	for range 50 {
+		tok := forger.TokenWith(t, map[string]any{"iss": iss.URL})
+		if _, err := a.Authenticate(context.Background(), request("Authorization", "Bearer "+tok)); err == nil {
+			t.Fatal("forged token accepted")
+		}
+	}
+	// Discovery used one request of the burst; the rest allows at most
+	// IdPRequestBurst-1 key fetches without waiting.
+	if n := iss.KeyFetches.Load(); n > IdPRequestBurst {
+		t.Fatalf("%d key fetches for 51 tokens", n)
+	}
+	// Valid tokens still work with the cached keys.
+	if _, err := a.Authenticate(context.Background(), request("Authorization", "Bearer "+iss.Token(t, "alice", "team-a"))); err != nil {
+		t.Fatal(err)
+	}
+}

@@ -32,7 +32,7 @@ func TestParseValidAndDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Listen != ":8443" || c.MaxRequestBodyBytes != 1<<20 {
+	if c.Listen != ":8443" || c.MaxRequestBodyBytes != 256<<10 || c.MaxQueryBytes != 16<<10 {
 		t.Errorf("defaults: listen=%q body=%d", c.Listen, c.MaxRequestBodyBytes)
 	}
 	if c.Auth.TokenHeader != "Authorization" || c.Auth.GroupsClaim != "groups" || c.Auth.UsernameClaim != "preferred_username" {
@@ -72,6 +72,7 @@ func TestParseErrors(t *testing.T) {
 		{"negative timeout", valid + "  timeout: -1s\n", "timeout must not be negative"},
 		{"server tls without key", valid + "tls:\n  cert_file: c.pem\n", "tls: cert_file and key_file are required"},
 		{"negative body", valid + "max_request_body_bytes: -1\n", "must not be negative"},
+		{"negative query size", valid + "max_query_bytes: -1\n", "max_query_bytes must not be negative"},
 		{"no upstream", "auth: {issuer: x, audience: y}\npolicy: {label: system, admin_groups: [a]}\n", "configure at least one"},
 		{"no groups", "auth: {issuer: x, audience: y}\npolicy: {label: system}\nprometheus: {url: 'http://p'}\n", "no groups and no admin_groups"},
 		{"empty group name", strings.Replace(valid, "team-a: [a]", "'': [a]", 1), "empty group name"},

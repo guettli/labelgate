@@ -8,8 +8,10 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/coreos/go-oidc/v3/oidc"
+	"golang.org/x/time/rate"
 
 	"github.com/guettli/labelgate/internal/config"
 )
@@ -28,9 +30,20 @@ type Authenticator struct {
 	usernameClaim string
 }
 
-// New fetches the issuer's discovery document and keys. The keys are
-// refreshed by go-oidc when an unknown key ID shows up.
+// New fetches the issuer's discovery document. The signing keys are fetched
+// on first use and again when a token names an unknown key ID.
 func New(ctx context.Context, cfg config.Auth) (*Authenticator, error) {
+	// A timeout, so a hanging identity provider cannot block key refreshes
+	// forever, and a rate limit, so forged tokens with unknown key IDs
+	// cannot turn into a stream of requests to the identity provider.
+	client := &http.Client{
+		Timeout: 10 * time.Second,
+		Transport: limitedTransport{
+			next:    http.DefaultTransport,
+			limiter: rate.NewLimiter(rate.Every(IdPRequestInterval), IdPRequestBurst),
+		},
+	}
+	ctx = oidc.ClientContext(ctx, client)
 	provider, err := oidc.NewProvider(ctx, cfg.Issuer)
 	if err != nil {
 		return nil, fmt.Errorf("oidc discovery for %s: %w", cfg.Issuer, err)
@@ -41,6 +54,28 @@ func New(ctx context.Context, cfg config.Auth) (*Authenticator, error) {
 		groupsClaim:   cfg.GroupsClaim,
 		usernameClaim: cfg.UsernameClaim,
 	}, nil
+}
+
+// Requests to the identity provider (discovery and key refreshes) are
+// limited to IdPRequestBurst at once and then one per IdPRequestInterval.
+const (
+	IdPRequestInterval = 10 * time.Second
+	IdPRequestBurst    = 3
+)
+
+// errRateLimited is returned instead of contacting the identity provider.
+var errRateLimited = errors.New("identity provider requests are rate-limited")
+
+type limitedTransport struct {
+	next    http.RoundTripper
+	limiter *rate.Limiter
+}
+
+func (t limitedTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	if !t.limiter.Allow() {
+		return nil, errRateLimited
+	}
+	return t.next.RoundTrip(r)
 }
 
 // ErrNoToken is returned when the request carries no token.

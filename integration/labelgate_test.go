@@ -342,7 +342,7 @@ var testSeries = []map[string]string{
 	{"__name__": "it_requests_total", "system": "a", "job": "it"},
 	{"__name__": "it_requests_total", "system": "b", "job": "it"},
 	{"__name__": "it_requests_total", "system": "c", "job": "it"},
-	{"__name__": "it_secret_total", "system": "c", "job": "it"},
+	{"__name__": "it_secret_total", "system": "c", "job": "it", "customer_of_c": "acme"},
 	{"__name__": "it_unlabelled_total", "job": "it"},
 }
 
@@ -429,6 +429,16 @@ func testMetrics(t *testing.T, backendURL, tenant string) {
 	t.Run("client headers are ignored", func(t *testing.T) {
 		hdr := map[string]string{"X-Scope-OrgID": "other", "Connection": "X-Scope-OrgID"}
 		expectSystems(t, "spoofed", alice.ok("GET", "/prometheus/api/v1/query", url.Values{"query": {every}}, hdr), "a")
+		// Dropping Content-Type would make the backend ignore the body
+		// with the injected match[], and list every label name.
+		hdr = map[string]string{"Connection": "Content-Type"}
+		if body := string(alice.ok("POST", "/prometheus/api/v1/labels", url.Values{}, hdr)); strings.Contains(body, "customer_of_c") {
+			t.Errorf("label names of other systems: %s", body)
+		}
+		if body := string(admin.ok("POST", "/prometheus/api/v1/labels", url.Values{}, nil)); !strings.Contains(body, "customer_of_c") {
+			t.Errorf("admin does not see customer_of_c: %s", body)
+		}
+		expectSystems(t, "series", alice.ok("POST", "/prometheus/api/v1/series", url.Values{"match[]": {every}}, hdr), "a")
 	})
 	t.Run("refused routes", func(t *testing.T) {
 		for _, p := range []string{"/prometheus/api/v1/metadata", "/prometheus/federate", "/prometheus/api/v1/status/tsdb", "/api/v1/query"} {
