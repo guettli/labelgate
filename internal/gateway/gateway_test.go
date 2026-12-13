@@ -154,12 +154,19 @@ func TestNewHandlerErrors(t *testing.T) {
 
 func TestServeMutualTLS(t *testing.T) {
 	certs := testcerts.Write(t)
-	cfg := &config.Config{Listen: "127.0.0.1:0", TLS: &config.ServerTLS{
-		CertFile: certs.ServerCert, KeyFile: certs.ServerKey, ClientCAFile: certs.CA,
-	}}
-	srv, err := NewServer(cfg, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte("hello"))
-	}))
+	iss := testoidc.New(t)
+	up := newUpstream(t)
+	cfg := testConfig(t, iss, up.srv.URL)
+	cfg.TLS = &config.ServerTLS{CertFile: certs.ServerCert, KeyFile: certs.ServerKey, ClientCAFile: certs.CA}
+	authn, err := auth.New(context.Background(), cfg.Auth)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := NewHandler(cfg, authn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, err := NewServer(cfg, h)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -181,24 +188,49 @@ func TestServeMutualTLS(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	url := "https://" + ln.Addr().String() + "/"
-	client := func(certs ...tls.Certificate) *http.Client {
-		return &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{
-			TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: pool, Certificates: certs},
-		}}
-	}
-
-	resp, err := client(clientCert).Get(url)
+	// A certificate from another CA is rejected in the handshake.
+	otherCerts := testcerts.Write(t)
+	otherCert, err := tls.LoadX509KeyPair(otherCerts.ClientCert, otherCerts.ClientKey)
 	if err != nil {
 		t.Fatal(err)
 	}
-	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("status %d", resp.StatusCode)
-	}
-	if resp, err := client().Get(url); err == nil {
+	base := "https://" + ln.Addr().String()
+	status := func(path string, certs ...tls.Certificate) int {
+		t.Helper()
+		c := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{
+			TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: pool, Certificates: certs},
+		}}
+		req, err := http.NewRequest(http.MethodGet, base+path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+iss.Token(t, "alice", "team-a"))
+		resp, err := c.Do(req)
+		if err != nil {
+			return -1
+		}
 		_ = resp.Body.Close()
-		t.Fatal("request without client certificate succeeded")
+		return resp.StatusCode
+	}
+
+	query := "/prometheus/api/v1/query?query=up"
+	if got := status(query, clientCert); got != http.StatusOK {
+		t.Errorf("with client cert: %d", got)
+	}
+	if got := status(query); got != http.StatusUnauthorized {
+		t.Errorf("without client cert: %d", got)
+	}
+	if got := status("/metrics"); got != http.StatusUnauthorized {
+		t.Errorf("metrics without client cert: %d", got)
+	}
+	if got := status("/healthz"); got != http.StatusOK {
+		t.Errorf("healthz without client cert: %d", got)
+	}
+	if got := status(query, otherCert); got != -1 {
+		t.Errorf("cert from another CA: %d", got)
+	}
+	if up.count != 1 {
+		t.Errorf("upstream saw %d requests, want 1", up.count)
 	}
 
 	cancel()
@@ -271,5 +303,33 @@ func TestRunServesUntilCancelled(t *testing.T) {
 	cfg.Loki.Tenant = "a,b"
 	if err := Run(context.Background(), cfg); err == nil {
 		t.Fatal("bad handler config: no error")
+	}
+}
+
+func TestMetrics(t *testing.T) {
+	iss, _, h := newGateway(t)
+	get(h, "/loki/api/v1/query?query=x", "")
+	get(h, "/loki/api/v1/query?query=x", iss.Token(t, "eve", "other"))
+	get(h, "/prometheus/api/v1/query?query=up", iss.Token(t, "alice", "team-a"))
+	get(h, "/nothing", iss.Token(t, "alice", "team-a"))
+
+	w := get(h, "/metrics", "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("status %d", w.Code)
+	}
+	body := w.Body.String()
+	for _, want := range []string{
+		`labelgate_denied_total{reason="unauthenticated"} 1`,
+		`labelgate_denied_total{reason="no_group"} 1`,
+		`labelgate_requests_total{backend="loki",code="401"} 1`,
+		`labelgate_requests_total{backend="loki",code="403"} 1`,
+		`labelgate_requests_total{backend="prometheus",code="200"} 1`,
+		`labelgate_requests_total{backend="other",code="404"} 1`,
+		`labelgate_request_duration_seconds_count{backend="prometheus"} 1`,
+		`go_goroutines`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("missing %q", want)
+		}
 	}
 }

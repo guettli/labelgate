@@ -19,7 +19,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           # betterleaks scans the whole history.
           fetch-depth: 0
@@ -38,7 +38,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       # Also installs Loki 4 and Prometheus for the integration tests.
       - uses: jdx/mise-action@v5
       - name: Unit and integration tests, coverage gate
@@ -54,9 +54,34 @@ jobs:
               echo '```'
             } >> "$GITHUB_STEP_SUMMARY"
           fi
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: coverage
           path: coverage.out
           if-no-files-found: ignore
+
+  image:
+    name: Container image builds
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/build-push-action@v7
+        with:
+          context: .
+          push: false
+          load: true
+          tags: labelgate:ci
+      - name: The image starts and validates the example configuration
+        run: docker run --rm -v "$PWD/labelgate.example.yaml:/etc/labelgate/labelgate.yaml:ro" labelgate:ci -check -config /etc/labelgate/labelgate.yaml
+
+  manifests:
+    name: Kubernetes manifests are valid
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: jdx/mise-action@v5
+      - run: task manifests

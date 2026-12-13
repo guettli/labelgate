@@ -1,0 +1,28 @@
+# Replace issuer, policy and upstreams with your values.
+listen: ":8443"
+tls:
+  cert_file: /etc/labelgate/tls/tls.crt
+  key_file: /etc/labelgate/tls/tls.key
+  client_ca_file: /etc/labelgate/grafana-ca/ca.crt
+auth:
+  issuer: https://idp.example.com/realms/main
+  audience: grafana
+policy:
+  label: system
+  groups:
+    team-a: [system-a]
+  admin_groups: [platform]
+loki:
+  url: https://loki-gateway.loki.svc:443
+  tenant: prod
+  tls:
+    ca_file: /etc/labelgate/upstream/ca.crt
+    cert_file: /etc/labelgate/upstream/tls.crt
+    key_file: /etc/labelgate/upstream/tls.key
+prometheus:
+  url: https://mimir-query-frontend.mimir.svc:443/prometheus
+  tenant: prod
+  tls:
+    ca_file: /etc/labelgate/upstream/ca.crt
+    cert_file: /etc/labelgate/upstream/tls.crt
+    key_file: /etc/labelgate/upstream/tls.key

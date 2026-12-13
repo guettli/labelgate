@@ -1,0 +1,31 @@
+# Base manifests for labelgate. Use them as a kustomize base and patch the
+# ConfigMap (labelgate.yaml), the image tag and the secrets for your cluster:
+#
+#   resources:
+#     - https://github.com/guettli/labelgate//deploy/kubernetes?ref=v0.1.0
+#
+# Expected secrets in the namespace (for example from cert-manager):
+#   labelgate-tls              tls.crt/tls.key: labelgate's server certificate
+#   labelgate-grafana-ca       ca.crt: CA of Grafana's client certificate
+#   labelgate-upstream-client  tls.crt/tls.key/ca.crt: client certificate for
+#                              Loki and Mimir, and their CA
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: labelgate
+labels:
+  - pairs:
+      app.kubernetes.io/name: labelgate
+    includeSelectors: true
+resources:
+  - namespace.yaml
+  - deployment.yaml
+  - service.yaml
+  - poddisruptionbudget.yaml
+  - networkpolicy.yaml
+configMapGenerator:
+  - name: labelgate
+    files:
+      - labelgate.yaml
+images:
+  - name: ghcr.io/guettli/labelgate
+    newTag: 0.1.0

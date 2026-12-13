@@ -22,7 +22,7 @@ import (
 )
 
 // startGateway runs labelgate in front of the given upstreams.
-func startGateway(t *testing.T, iss *testoidc.Issuer, lokiURL, lokiTenant, promURL string) string {
+func startGateway(t *testing.T, iss *testoidc.Issuer, lokiURL, lokiTenant, promURL, promTenant string) string {
 	t.Helper()
 	cfg, err := config.Parse([]byte(`
 auth: {issuer: "` + iss.URL + `", audience: ` + testoidc.Audience + `}
@@ -33,7 +33,7 @@ policy:
     team-b: [b]
   admin_groups: [platform]
 loki: {url: "` + lokiURL + `", tenant: "` + lokiTenant + `"}
-prometheus: {url: "` + promURL + `"}
+prometheus: {url: "` + promURL + `", tenant: "` + promTenant + `"}
 `))
 	if err != nil {
 		t.Fatal(err)
@@ -174,7 +174,7 @@ func TestLoki(t *testing.T) {
 	pushLogs(t, lokiURL, "test", "it", 1, "a", "c")
 
 	iss := testoidc.New(t)
-	gw := startGateway(t, iss, lokiURL, "prod", "http://127.0.0.1:1")
+	gw := startGateway(t, iss, lokiURL, "prod", "http://127.0.0.1:1", "")
 	alice := client{t, gw, iss.Token(t, "alice", "team-a")}
 	both := client{t, gw, iss.Token(t, "bob", "team-a", "team-b")}
 	admin := client{t, gw, iss.Token(t, "root", "platform")}
@@ -315,7 +315,7 @@ func TestLoki(t *testing.T) {
 		}
 	})
 	t.Run("two tenants", func(t *testing.T) {
-		gw2 := startGateway(t, iss, lokiURL, "prod|test", "http://127.0.0.1:1")
+		gw2 := startGateway(t, iss, lokiURL, "prod|test", "http://127.0.0.1:1", "")
 		c := client{t, gw2, alice.token}
 		var resp struct {
 			Data struct {
@@ -338,21 +338,53 @@ func TestLoki(t *testing.T) {
 	})
 }
 
-func TestPrometheus(t *testing.T) {
-	promURL := startPrometheus(t)
-	pushMetrics(t, promURL,
-		map[string]string{"__name__": "it_requests_total", "system": "a", "job": "it"},
-		map[string]string{"__name__": "it_requests_total", "system": "b", "job": "it"},
-		map[string]string{"__name__": "it_requests_total", "system": "c", "job": "it"},
-		map[string]string{"__name__": "it_secret_total", "system": "c", "job": "it"},
-		map[string]string{"__name__": "it_unlabelled_total", "job": "it"},
-	)
+var testSeries = []map[string]string{
+	{"__name__": "it_requests_total", "system": "a", "job": "it"},
+	{"__name__": "it_requests_total", "system": "b", "job": "it"},
+	{"__name__": "it_requests_total", "system": "c", "job": "it"},
+	{"__name__": "it_secret_total", "system": "c", "job": "it"},
+	{"__name__": "it_unlabelled_total", "job": "it"},
+}
 
+func TestPrometheus(t *testing.T) {
+	promURL, _ := startPrometheus(t, "{}")
+	pushMetrics(t, promURL+"/api/v1/write", "", testSeries...)
+	testMetrics(t, promURL, "")
+}
+
+func TestThanos(t *testing.T) {
+	promURL, queryURL := startThanos(t)
+	pushMetrics(t, promURL+"/api/v1/write", "", testSeries...)
+	testMetrics(t, queryURL, "")
+}
+
+func TestMimir(t *testing.T) {
+	mimirURL := startMimir(t)
+	pushMetrics(t, mimirURL+"/api/v1/push", "prod", testSeries...)
+	// Data of another tenant must not show up, not even for admins.
+	pushMetrics(t, mimirURL+"/api/v1/push", "other", map[string]string{"__name__": "it_requests_total", "system": "x", "job": "it"})
+	testMetrics(t, mimirURL+"/prometheus", "prod")
+}
+
+// testMetrics checks through labelgate what each user reads from a backend
+// with the Prometheus HTTP API that holds testSeries.
+func testMetrics(t *testing.T, backendURL, tenant string) {
+	t.Helper()
 	iss := testoidc.New(t)
-	gw := startGateway(t, iss, "http://127.0.0.1:1", "prod", promURL)
+	gw := startGateway(t, iss, "http://127.0.0.1:1", "prod", backendURL, tenant)
 	alice := client{t, gw, iss.Token(t, "alice", "team-a")}
 	both := client{t, gw, iss.Token(t, "bob", "team-a", "team-b")}
 	admin := client{t, gw, iss.Token(t, "root", "platform")}
+
+	// Thanos and Mimir need a moment until written data is queryable.
+	deadline := time.Now().Add(60 * time.Second)
+	for {
+		got := systems(t, admin.ok("GET", "/prometheus/api/v1/query", url.Values{"query": {`{__name__=~"it_.*"}`}}, nil))
+		if len(got) == 3 || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(time.Second)
+	}
 
 	now := time.Now()
 	start, end := strconv.FormatInt(now.Add(-time.Hour).Unix(), 10), strconv.FormatInt(now.Add(time.Minute).Unix(), 10)

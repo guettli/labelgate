@@ -57,14 +57,35 @@ func NewHandler(cfg *config.Config, authn Authenticator) (http.Handler, error) {
 	}
 
 	resolver := policy.NewResolver(cfg.Policy)
-	protected := authenticate(authn, resolver, cfg.MaxRequestBodyBytes, mux)
+	m := newMetrics()
+	protected := authenticate(authn, resolver, cfg.MaxRequestBodyBytes, m, mux)
 
+	// /healthz and /metrics carry no log or metric data of users and need
+	// no token. With tls.client_ca_file set, they still need a client
+	// certificate, like every other request.
 	root := http.NewServeMux()
 	root.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte("ok\n"))
 	})
+	root.Handle("GET /metrics", m.handler())
 	root.Handle("/", protected)
+	if cfg.TLS != nil && cfg.TLS.ClientCAFile != "" {
+		return requireClientCert(root), nil
+	}
 	return root, nil
+}
+
+// requireClientCert refuses requests without a verified client certificate,
+// except /healthz: Kubernetes probes cannot present one. The TLS listener
+// verifies a certificate if one is given (see NewServer).
+func requireClientCert(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/healthz" && (r.TLS == nil || len(r.TLS.VerifiedChains) == 0) {
+			http.Error(w, "client certificate required", http.StatusUnauthorized)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // statusRecorder remembers the response status for the access log.
@@ -82,25 +103,31 @@ func (s *statusRecorder) Unwrap() http.ResponseWriter { return s.ResponseWriter 
 
 // authenticate rejects requests without a valid token or without access,
 // and stores the user's access for the handlers.
-func authenticate(authn Authenticator, resolver *policy.Resolver, maxBody int64, next http.Handler) http.Handler {
+func authenticate(authn Authenticator, resolver *policy.Resolver, maxBody int64, m *metrics, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
 		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
-		logAttrs := []any{"method", r.Method, "path", r.URL.Path}
+		// Handlers rewrite r.URL for the upstream; log the client's path.
+		path := r.URL.Path
+		logAttrs := []any{"method", r.Method, "path", path}
 		defer func() {
-			slog.InfoContext(r.Context(), "request", append(logAttrs, "status", rec.status, "duration", time.Since(start))...)
+			d := time.Since(start)
+			m.observe(path, rec.status, d)
+			slog.InfoContext(r.Context(), "request", append(logAttrs, "status", rec.status, "duration", d)...)
 		}()
 
 		id, err := authn.Authenticate(r.Context(), r)
 		if err != nil {
-			logAttrs = append(logAttrs, "auth_error", err.Error())
+			m.denied.WithLabelValues(reasonUnauthenticated).Inc()
+			logAttrs = append(logAttrs, "denied", reasonUnauthenticated, "auth_error", err.Error())
 			http.Error(rec, "unauthorized", http.StatusUnauthorized)
 			return
 		}
 		logAttrs = append(logAttrs, "user", id.Username)
 		access, err := resolver.Resolve(id.Groups)
 		if err != nil {
-			logAttrs = append(logAttrs, "groups", id.Groups)
+			m.denied.WithLabelValues(reasonNoGroup).Inc()
+			logAttrs = append(logAttrs, "denied", reasonNoGroup, "groups", id.Groups)
 			http.Error(rec, "forbidden", http.StatusForbidden)
 			return
 		}
@@ -139,7 +166,9 @@ func NewServer(cfg *config.Config, handler http.Handler) (*http.Server, error) {
 			return nil, errors.New("tls.client_ca_file: no certificate found")
 		}
 		tlsCfg.ClientCAs = pool
-		tlsCfg.ClientAuth = tls.RequireAndVerifyClientCert
+		// Verified if given; NewHandler refuses requests without one,
+		// except the health check.
+		tlsCfg.ClientAuth = tls.VerifyClientCertIfGiven
 	}
 	srv.TLSConfig = tlsCfg
 	return srv, nil

@@ -1,0 +1,80 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: labelgate
+spec:
+  replicas: 2
+  selector:
+    matchLabels: {}
+  template:
+    metadata:
+      labels: {}
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: labelgate
+      containers:
+        - name: labelgate
+          image: ghcr.io/guettli/labelgate
+          args: ["-config", "/etc/labelgate/config/labelgate.yaml"]
+          ports:
+            - name: https
+              containerPort: 8443
+          # /healthz is the only route that needs no client certificate.
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: https
+              scheme: HTTPS
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: https
+              scheme: HTTPS
+            periodSeconds: 20
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: config
+              mountPath: /etc/labelgate/config
+              readOnly: true
+            - name: tls
+              mountPath: /etc/labelgate/tls
+              readOnly: true
+            - name: grafana-ca
+              mountPath: /etc/labelgate/grafana-ca
+              readOnly: true
+            - name: upstream
+              mountPath: /etc/labelgate/upstream
+              readOnly: true
+      volumes:
+        - name: config
+          configMap:
+            name: labelgate
+        - name: tls
+          secret:
+            secretName: labelgate-tls
+        - name: grafana-ca
+          secret:
+            secretName: labelgate-grafana-ca
+        - name: upstream
+          secret:
+            secretName: labelgate-upstream-client

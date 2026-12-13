@@ -112,8 +112,10 @@ func TestTenants(t *testing.T) {
 	}
 }
 
-func TestExampleConfigIsValid(t *testing.T) {
-	if _, err := Load("../../labelgate.example.yaml"); err != nil {
-		t.Fatal(err)
+func TestExampleConfigsAreValid(t *testing.T) {
+	for _, p := range []string{"../../labelgate.example.yaml", "../../deploy/kubernetes/labelgate.yaml"} {
+		if _, err := Load(p); err != nil {
+			t.Errorf("%s: %v", p, err)
+		}
 	}
 }

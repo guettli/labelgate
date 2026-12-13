@@ -38,10 +38,16 @@ tasks:
     cmds:
       - go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
 
+  manifests:
+    desc: Render the Kubernetes manifests and validate them against the schemas
+    cmds:
+      - kustomize build deploy/kubernetes | kubeconform -strict -summary -
+
   check:
     desc: Everything CI runs
     cmds:
       - task: lint
+      - task: manifests
       - task: coverage
       - task: vuln
       - prek run --all-files

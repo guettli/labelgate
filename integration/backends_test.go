@@ -61,17 +61,26 @@ func startProcess(t *testing.T, name, dir, readyURL string, bin string, args ...
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
+	exited := make(chan error, 1)
+	go func() { exited <- cmd.Wait() }()
 	t.Cleanup(func() {
 		_ = cmd.Process.Kill()
-		_, _ = cmd.Process.Wait()
+		waitErr := <-exited // "signal: killed" after Kill
 		_ = logFile.Close()
 		if t.Failed() {
+			t.Logf("%s exit: %v", name, waitErr)
 			out, _ := os.ReadFile(logFile.Name())
 			t.Logf("%s log (last 4000 bytes):\n%s", name, tail(out, 4000))
 		}
 	})
 	deadline := time.Now().Add(120 * time.Second)
 	for time.Now().Before(deadline) {
+		select {
+		case err := <-exited:
+			exited <- err // for the cleanup
+			t.Fatalf("%s exited before it was ready: %v", name, err)
+		default:
+		}
 		resp, err := http.Get(readyURL)
 		if err == nil {
 			_ = resp.Body.Close()
@@ -144,24 +153,128 @@ pattern_ingester:
 }
 
 // startPrometheus starts Prometheus with the remote-write receiver and no
-// scrape targets, so the test controls every series.
-func startPrometheus(t *testing.T) string {
+// scrape targets, so the test controls every series. It returns the base URL
+// and the TSDB directory.
+func startPrometheus(t *testing.T, globalConfig string) (string, string) {
 	t.Helper()
 	bin := binary(t, "PROMETHEUS_BINARY", "prometheus")
 	dir := t.TempDir()
 	path := filepath.Join(dir, "prometheus.yml")
-	if err := os.WriteFile(path, []byte("global: {}\n"), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte("global: "+globalConfig+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	addr := fmt.Sprintf("127.0.0.1:%d", freePort(t))
+	data := filepath.Join(dir, "data")
 	startProcess(t, "prometheus", dir, "http://"+addr+"/-/ready", bin,
 		"--config.file="+path,
-		"--storage.tsdb.path="+filepath.Join(dir, "data"),
+		"--storage.tsdb.path="+data,
 		"--web.listen-address="+addr,
 		"--web.enable-remote-write-receiver",
 		"--log.level=warn",
 	)
-	return "http://" + addr
+	return "http://" + addr, data
+}
+
+// startThanos starts Prometheus, a Thanos sidecar next to it and Thanos
+// Query in front of the sidecar. It returns Prometheus' URL (to write to)
+// and Thanos Query's URL (to read from).
+func startThanos(t *testing.T) (string, string) {
+	t.Helper()
+	bin := binary(t, "THANOS_BINARY", "thanos")
+	// The sidecar requires external labels that identify the Prometheus.
+	promURL, data := startPrometheus(t, "{external_labels: {replica: r0}}")
+	dir := t.TempDir()
+	sidecarGRPC := fmt.Sprintf("127.0.0.1:%d", freePort(t))
+	sidecarHTTP := fmt.Sprintf("127.0.0.1:%d", freePort(t))
+	startProcess(t, "thanos-sidecar", dir, "http://"+sidecarHTTP+"/-/ready", bin, "sidecar",
+		"--prometheus.url="+promURL,
+		"--tsdb.path="+data,
+		"--grpc-address="+sidecarGRPC,
+		"--http-address="+sidecarHTTP,
+		"--log.level=warn",
+	)
+	queryHTTP := fmt.Sprintf("127.0.0.1:%d", freePort(t))
+	startProcess(t, "thanos-query", dir, "http://"+queryHTTP+"/-/ready", bin, "query",
+		"--endpoint="+sidecarGRPC,
+		"--http-address="+queryHTTP,
+		fmt.Sprintf("--grpc-address=127.0.0.1:%d", freePort(t)),
+		"--log.level=warn",
+	)
+	return promURL, "http://" + queryHTTP
+}
+
+// startMimir starts Mimir as a single binary with multi-tenancy. It returns
+// the base URL; writes go to /api/v1/push, reads to /prometheus.
+func startMimir(t *testing.T) string {
+	t.Helper()
+	bin := binary(t, "MIMIR_BINARY", "mimir")
+	dir := t.TempDir()
+	httpPort, grpcPort := freePort(t), freePort(t)
+	cfg := fmt.Sprintf(`target: all
+multitenancy_enabled: true
+server:
+  http_listen_address: 127.0.0.1
+  http_listen_port: %d
+  grpc_listen_address: 127.0.0.1
+  grpc_listen_port: %d
+  log_level: warn
+common:
+  storage:
+    backend: filesystem
+    filesystem:
+      dir: %[3]s/data
+blocks_storage:
+  storage_prefix: blocks
+  tsdb:
+    dir: %[3]s/tsdb
+  bucket_store:
+    sync_dir: %[3]s/tsdb-sync
+ingester:
+  ring:
+    instance_addr: 127.0.0.1
+    replication_factor: 1
+    kvstore:
+      store: inmemory
+distributor:
+  ring:
+    instance_addr: 127.0.0.1
+    kvstore:
+      store: inmemory
+store_gateway:
+  sharding_ring:
+    instance_addr: 127.0.0.1
+    replication_factor: 1
+    kvstore:
+      store: inmemory
+compactor:
+  data_dir: %[3]s/compactor
+  sharding_ring:
+    instance_addr: 127.0.0.1
+    kvstore:
+      store: inmemory
+ruler:
+  ring:
+    instance_addr: 127.0.0.1
+    kvstore:
+      store: inmemory
+frontend:
+  # Without it the frontend advertises the host's IP, where nothing listens.
+  address: 127.0.0.1
+ruler_storage:
+  backend: local
+  local:
+    directory: %[3]s/rules
+`, httpPort, grpcPort, dir)
+	if err := os.MkdirAll(filepath.Join(dir, "rules"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "mimir.yaml")
+	if err := os.WriteFile(path, []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	base := fmt.Sprintf("http://127.0.0.1:%d", httpPort)
+	startProcess(t, "mimir", dir, base+"/ready", bin, "-config.file="+path)
+	return base
 }
 
 // pushLogs writes count lines for each system value into a Loki tenant.
@@ -199,8 +312,9 @@ func pushLogs(t *testing.T, lokiURL, tenant, job string, count int, systems ...s
 	expectStatus(t, req, http.StatusNoContent)
 }
 
-// pushMetrics remote-writes one sample per series to Prometheus.
-func pushMetrics(t *testing.T, promURL string, series ...map[string]string) {
+// pushMetrics remote-writes one sample per series to writeURL. tenant is
+// sent as X-Scope-OrgID if not empty.
+func pushMetrics(t *testing.T, writeURL, tenant string, series ...map[string]string) {
 	t.Helper()
 	ts := time.Now().UnixMilli()
 	var wr prompb.WriteRequest
@@ -220,16 +334,22 @@ func pushMetrics(t *testing.T, promURL string, series ...map[string]string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	req, err := http.NewRequest(http.MethodPost, promURL+"/api/v1/write", bytes.NewReader(snappy.Encode(nil, data)))
+	req, err := http.NewRequest(http.MethodPost, writeURL, bytes.NewReader(snappy.Encode(nil, data)))
 	if err != nil {
 		t.Fatal(err)
 	}
 	req.Header.Set("Content-Type", "application/x-protobuf")
 	req.Header.Set("Content-Encoding", "snappy")
 	req.Header.Set("X-Prometheus-Remote-Write-Version", "0.1.0")
-	expectStatus(t, req, http.StatusNoContent)
+	if tenant != "" {
+		req.Header.Set("X-Scope-OrgID", tenant)
+	}
+	// Prometheus answers 204, Mimir 200.
+	expectStatus(t, req, 0)
 }
 
+// expectStatus sends req and fails unless the status is want, or any 2xx
+// status if want is 0.
 func expectStatus(t *testing.T, req *http.Request, want int) {
 	t.Helper()
 	resp, err := http.DefaultClient.Do(req)
@@ -238,6 +358,9 @@ func expectStatus(t *testing.T, req *http.Request, want int) {
 	}
 	defer func() { _ = resp.Body.Close() }()
 	out, _ := io.ReadAll(resp.Body)
+	if want == 0 && resp.StatusCode/100 == 2 {
+		return
+	}
 	if resp.StatusCode != want {
 		t.Fatalf("%s %s: status %d, want %d: %s", req.Method, req.URL, resp.StatusCode, want, out)
 	}

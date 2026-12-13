@@ -90,9 +90,10 @@ It works with every backend that speaks the Prometheus HTTP API:
 | Backend | Notes |
 |---|---|
 | Prometheus | tested in CI |
-| Thanos Query | same API |
-| Mimir, Cortex | set `tenant`, use the `/prometheus` base path in `url` |
-| VictoriaMetrics | PromQL only: queries using MetricsQL-only syntax are refused |
+| Thanos Query | tested in CI (Query in front of a sidecar) |
+| Mimir | tested in CI; set `tenant`, use the `/prometheus` base path in `url` |
+| Cortex | like Mimir, not tested |
+| VictoriaMetrics | not tested; PromQL only, queries using MetricsQL-only syntax are refused |
 
 ## The policy model
 
@@ -144,6 +145,25 @@ it. We built labelgate instead, for these reasons:
   little else. Less code in the security boundary is easier to review and to
   test against the real backends.
 
+## Installation
+
+- Container image: `ghcr.io/guettli/labelgate:<version>`, for linux/amd64 and
+  linux/arm64, signed with cosign (keyless) and with SBOM and build
+  provenance attached.
+- Binaries: `mise use github:guettli/labelgate`, or download them from the
+  [releases](https://github.com/guettli/labelgate/releases).
+- Kubernetes: [deploy/kubernetes](deploy/kubernetes) is a kustomize base with
+  a Deployment (two replicas, restricted pod security), Service,
+  PodDisruptionBudget and NetworkPolicy.
+
+Verify an image:
+
+```sh
+cosign verify ghcr.io/guettli/labelgate:<version> \
+  --certificate-identity-regexp '^https://github.com/guettli/labelgate/' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
 ## Configuration
 
 See [labelgate.example.yaml](labelgate.example.yaml). Check a file with:
@@ -173,8 +193,12 @@ labelgate with an admin identity.
 
 ## Security model
 
-- Every request except `/healthz` needs a valid token: signature, issuer,
-  audience and expiry are checked. The groups claim must be a list of strings.
+- With `tls.client_ca_file` set, every request except `/healthz` needs a
+  client certificate signed by that CA (Kubernetes probes cannot present
+  one). Certificates from other CAs fail the TLS handshake.
+- Every request except `/healthz` and `/metrics` needs a valid token:
+  signature, issuer, audience and expiry are checked. The groups claim must
+  be a list of strings.
 - Fail closed: unknown routes, unknown groups, POST on Loki and parse errors
   are refused.
 - The upstream request carries only an allowlist of the client's headers
@@ -186,6 +210,19 @@ labelgate with an admin identity.
 - No hot reload, so a request never sees half-updated configuration.
 
 Report vulnerabilities as described in [SECURITY.md](SECURITY.md).
+
+## Observability
+
+`/metrics` serves labelgate's own metrics in the Prometheus format:
+
+| Metric | Labels |
+|---|---|
+| `labelgate_requests_total` | `backend` (`loki`, `prometheus`, `other`), `code` |
+| `labelgate_request_duration_seconds` | `backend` |
+| `labelgate_denied_total` | `reason` (`unauthenticated`, `no_group`) |
+
+Every request is logged as JSON with the user, the allowed values, the status
+and, for refused requests, the reason (`denied`).
 
 ## Known limitations
 
@@ -206,16 +243,22 @@ binaries the integration tests run against.
 mise install
 task setup             # tools and the prek git hooks
 task test              # unit tests
-task test-integration  # unit + integration tests against real Loki 4 and Prometheus
+task test-integration  # unit + integration tests against the real backends
 task coverage          # all tests; fails below 95 % coverage
 task lint
+task manifests         # render and validate the Kubernetes manifests
 task check             # everything CI runs
 ```
 
-The integration tests start real Loki and Prometheus processes, push data
-for three systems, and check through labelgate what each user can read,
-including spoofed headers, refused routes and data flushed to Loki's store.
+The integration tests start real Loki, Prometheus, Thanos (sidecar and
+Query) and Mimir processes, push data for three systems, and check through
+labelgate what each user can read, including spoofed headers, refused routes,
+other tenants and data flushed to Loki's store.
 The OIDC issuer in the tests is an in-process issuer with real RS256 keys.
 
 Dependencies, tool versions and GitHub Actions are kept up to date by
 [Renovate](renovate.json5).
+
+## License
+
+[Apache License 2.0](LICENSE)

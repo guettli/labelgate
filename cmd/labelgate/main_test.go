@@ -13,6 +13,9 @@ func TestRunCheck(t *testing.T) {
 	if err := run([]string{"-check", "-config", "missing.yaml"}); err == nil {
 		t.Fatal("missing config: no error")
 	}
+	if err := run([]string{"-version"}); err != nil {
+		t.Fatal(err)
+	}
 	if err := run([]string{"-unknown-flag"}); err == nil {
 		t.Fatal("unknown flag: no error")
 	}

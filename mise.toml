@@ -8,10 +8,27 @@ golangci-lint = "2.16.0"
 prek = "0.6.1"
 task = "3.55.0"
 betterleaks = "1.10.1"
+# Render and validate deploy/kubernetes (`task manifests`).
+kustomize = "5.8.3"
+"aqua:yannh/kubeconform" = "0.8.0"
 
 # Real backends for the integration tests (`task test-integration`).
 "aqua:prometheus/prometheus" = "3.17.0"
-# Loki 4 is not in the mise registry yet, so take the release asset from
-# GitHub. The asset name is per platform; only linux-amd64 is pinned, which
-# is what CI runs on. On other platforms set LOKI_BINARY instead.
-"github:grafana/loki" = { version = "4.0.0-rc.6", asset_pattern = "loki-linux-amd64.zip", bin = "loki" }
+"aqua:thanos-io/thanos" = "0.42.5"
+# Loki 4 and Mimir are not in the mise registry, so take the release assets
+# from GitHub, one asset name per platform.
+[tools."github:grafana/loki"]
+version = "4.0.0-rc.6"
+bin = "loki"
+platforms.linux-x64 = { asset_pattern = "loki-linux-amd64.zip" }
+platforms.linux-arm64 = { asset_pattern = "loki-linux-arm64.zip" }
+platforms.macos-x64 = { asset_pattern = "loki-darwin-amd64.zip" }
+platforms.macos-arm64 = { asset_pattern = "loki-darwin-arm64.zip" }
+
+[tools."github:grafana/mimir"]
+version = "mimir-3.2.7"
+bin = "mimir"
+platforms.linux-x64 = { asset_pattern = "mimir-linux-amd64" }
+platforms.linux-arm64 = { asset_pattern = "mimir-linux-arm64" }
+platforms.macos-x64 = { asset_pattern = "mimir-darwin-amd64" }
+platforms.macos-arm64 = { asset_pattern = "mimir-darwin-arm64" }
