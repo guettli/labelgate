@@ -18,6 +18,10 @@ jobs:
     name: Lint and hooks
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    env:
+      # The backends for the integration tests are large (Grafana alone is
+      # about 500 MB); only the test job installs them.
+      MISE_DISABLE_TOOLS: http:grafana,github:grafana/loki,github:grafana/mimir,aqua:prometheus/prometheus,aqua:thanos-io/thanos
     steps:
       - uses: actions/checkout@v7
         with:
@@ -81,6 +85,10 @@ jobs:
     name: Kubernetes manifests are valid
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    env:
+      # The backends for the integration tests are large (Grafana alone is
+      # about 500 MB); only the test job installs them.
+      MISE_DISABLE_TOOLS: http:grafana,github:grafana/loki,github:grafana/mimir,aqua:prometheus/prometheus,aqua:thanos-io/thanos
     steps:
       - uses: actions/checkout@v7
       - uses: jdx/mise-action@v5
