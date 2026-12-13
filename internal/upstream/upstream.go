@@ -43,7 +43,9 @@ func WithHeaders(r *http.Request, h http.Header) *http.Request {
 
 // Proxy forwards requests to one upstream.
 type Proxy struct {
-	rp *httputil.ReverseProxy
+	rp     *httputil.ReverseProxy
+	base   *url.URL
+	client *http.Client
 }
 
 // New builds a proxy for u.
@@ -76,17 +78,39 @@ func New(u *config.Upstream) (*Proxy, error) {
 	t.TLSClientConfig = tlsCfg
 	t.ResponseHeaderTimeout = u.Timeout
 
+	transportWithHeaders := headerTransport{next: t, bearer: bearer}
 	rp := &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.SetURL(base)
 		},
-		Transport: headerTransport{next: t, bearer: bearer},
+		Transport: transportWithHeaders,
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
 			slog.ErrorContext(r.Context(), "upstream request failed", "upstream", base.Host, "path", r.URL.Path, "error", err)
 			http.Error(w, "upstream unavailable", http.StatusBadGateway)
 		},
 	}
-	return &Proxy{rp: rp}, nil
+	client := &http.Client{
+		Transport: transportWithHeaders,
+		Timeout:   u.Timeout,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	return &Proxy{rp: rp, base: base, client: client}, nil
+}
+
+// Get sends a GET request of labelgate's own (not a client's) to path below
+// the upstream's base URL, with the headers h. The caller closes the body.
+func (p *Proxy) Get(ctx context.Context, path string, params url.Values, h http.Header) (*http.Response, error) {
+	u := *p.base
+	u.Path = strings.TrimSuffix(u.Path, "/") + path
+	u.RawPath = ""
+	u.RawQuery = params.Encode()
+	req, err := http.NewRequestWithContext(context.WithValue(ctx, headersKey{}, h), http.MethodGet, u.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+	return p.client.Do(req)
 }
 
 // ServeHTTP forwards r, whose URL path is the upstream path relative to the

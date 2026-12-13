@@ -13,6 +13,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -163,15 +164,32 @@ pattern_ingester:
 	return base
 }
 
-// startPrometheus starts Prometheus with the remote-write receiver and no
-// scrape targets, so the test controls every series. It returns the base URL
-// and the TSDB directory.
+// startPrometheus starts Prometheus with the remote-write receiver. It
+// scrapes one target that exposes the same series as testSeries: Prometheus
+// keeps metric metadata only from scrapes, not from remote write. It returns
+// the base URL and the TSDB directory.
 func startPrometheus(t *testing.T, globalConfig string) (string, string) {
 	t.Helper()
 	bin := binary(t, "PROMETHEUS_BINARY", "prometheus")
 	dir := t.TempDir()
+	// The scraped series get an "instance" label, so every test series
+	// exists twice: written and scraped. Tests compare sets of systems,
+	// not counts or sums.
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/plain; version=0.0.4")
+		_, _ = io.WriteString(w, exposition(testSeries))
+	}))
+	t.Cleanup(target.Close)
+	cfg := "global: " + globalConfig + `
+scrape_configs:
+  - job_name: it
+    honor_labels: true
+    scrape_interval: 1s
+    static_configs:
+      - targets: ["` + strings.TrimPrefix(target.URL, "http://") + `"]
+`
 	path := filepath.Join(dir, "prometheus.yml")
-	if err := os.WriteFile(path, []byte("global: "+globalConfig+"\n"), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte(cfg), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	addr := fmt.Sprintf("127.0.0.1:%d", freePort(t))
@@ -323,6 +341,38 @@ func pushLogs(t *testing.T, lokiURL, tenant, job string, count int, systems ...s
 	expectStatus(t, req, http.StatusNoContent)
 }
 
+// exposition returns series in the Prometheus text format, with a TYPE
+// and HELP line per metric.
+func exposition(series []map[string]string) string {
+	var b strings.Builder
+	for _, name := range metricNames(series) {
+		fmt.Fprintf(&b, "# HELP %s help of %[1]s\n# TYPE %[1]s counter\n", name)
+		for _, s := range series {
+			if s["__name__"] != name {
+				continue
+			}
+			var ls []string
+			for k, v := range s {
+				if k != "__name__" {
+					ls = append(ls, fmt.Sprintf("%s=%q", k, v))
+				}
+			}
+			slices.Sort(ls)
+			fmt.Fprintf(&b, "%s{%s} 1\n", name, strings.Join(ls, ","))
+		}
+	}
+	return b.String()
+}
+
+func metricNames(series []map[string]string) []string {
+	var names []string
+	for _, s := range series {
+		names = append(names, s["__name__"])
+	}
+	slices.Sort(names)
+	return slices.Compact(names)
+}
+
 // pushMetrics remote-writes one sample per series to writeURL. tenant is
 // sent as X-Scope-OrgID if not empty.
 func pushMetrics(t *testing.T, writeURL, tenant string, series ...map[string]string) {
@@ -339,6 +389,13 @@ func pushMetrics(t *testing.T, writeURL, tenant string, series ...map[string]str
 		wr.Timeseries = append(wr.Timeseries, prompb.TimeSeries{
 			Labels:  ls,
 			Samples: []prompb.Sample{{Value: 1, Timestamp: ts}},
+		})
+	}
+	// Metadata of each metric, for the backends that store it from
+	// remote write.
+	for _, name := range metricNames(series) {
+		wr.Metadata = append(wr.Metadata, prompb.MetricMetadata{
+			Type: prompb.MetricMetadata_COUNTER, MetricFamilyName: name, Help: "help of " + name,
 		})
 	}
 	data, err := wr.Marshal()

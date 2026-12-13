@@ -66,8 +66,8 @@ var (
 )
 
 // routes are the data routes and the parameters forwarded for each. Not on
-// the list, and therefore refused: metadata (cannot be filtered by label),
-// status/TSDB, targets, rules, alerts, federate, remote read, admin.
+// the list, and therefore refused: status/TSDB, targets, rules, alerts,
+// federate, remote read, admin. Metadata is served by serveMetadata.
 var routes = []route{
 	{"/api/v1/query", getPost, map[string]paramKind{
 		"query": promql, "time": plain, "timeout": plain, "limit": plain, "stats": plain, "lookback_delta": plain,
@@ -86,7 +86,7 @@ type AccessFunc func(r *http.Request) (policy.Access, bool)
 
 // Handler serves the metrics routes.
 type Handler struct {
-	proxy         http.Handler
+	proxy         *upstream.Proxy
 	tenant        string
 	label         string
 	access        AccessFunc
@@ -101,7 +101,7 @@ const MaxNesting = 64
 
 // New returns a Handler. tenant may be empty. Queries and selectors longer
 // than maxQueryBytes are refused before they are parsed.
-func New(proxy http.Handler, tenant, label string, maxQueryBytes int, access AccessFunc) *Handler {
+func New(proxy *upstream.Proxy, tenant, label string, maxQueryBytes int, access AccessFunc) *Handler {
 	return &Handler{
 		proxy: proxy, tenant: tenant, label: label, access: access,
 		maxQueryBytes: maxQueryBytes,
@@ -117,6 +117,7 @@ func (h *Handler) Register(mux *http.ServeMux) {
 		}
 	}
 	mux.HandleFunc("GET "+Prefix+"/api/v1/status/buildinfo", h.serveInfo)
+	mux.HandleFunc("GET "+Prefix+metadataPath, h.serveMetadata)
 }
 
 func (h *Handler) headers() http.Header {
