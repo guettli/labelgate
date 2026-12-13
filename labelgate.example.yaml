@@ -50,3 +50,13 @@ prometheus:
     ca_file: /etc/labelgate/upstream-ca/ca.crt
     cert_file: /etc/labelgate/upstream-client/tls.crt
     key_file: /etc/labelgate/upstream-client/tls.key
+
+# Requests per user. Further requests wait; beyond max_waiting_per_user
+# labelgate answers 429. All users share the backends' tenant limits.
+limits:
+  max_in_flight_per_user: 8
+  max_waiting_per_user: 64
+
+# Log each request's parameters (the user's query before enforcement) for
+# auditing. Off by default: queries may contain search strings.
+log_queries: false

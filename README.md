@@ -234,6 +234,12 @@ labelgate with an admin identity.
   default 16 KiB, and at most 64 levels of brackets): labelgate parses them,
   and parsing time grows faster than their length. Parsing runs on at most
   as many requests at once as there are CPUs.
+- Each user may have 8 requests in flight (`limits.max_in_flight_per_user`).
+  Further requests wait, so a dashboard's panels load one after another
+  instead of failing; beyond 64 waiting requests
+  (`limits.max_waiting_per_user`) labelgate answers 429. All users share one
+  tenant in the backends, and with it the tenant's query limits, so without
+  this one user could use them up for everyone.
 - Requests to the identity provider have a timeout and are rate-limited, so
   forged tokens cannot make labelgate flood it with key refreshes.
 - Without a `tls` block labelgate serves plain HTTP and logs a warning.
@@ -253,9 +259,15 @@ that CA.
 | `labelgate_requests_total` | `backend` (`loki`, `prometheus`, `other`), `code` |
 | `labelgate_request_duration_seconds` | `backend` |
 | `labelgate_denied_total` | `reason` (`unauthenticated`, `no_group`, `no_client_certificate`) |
+| `labelgate_user_limited_total` | `result` (`waited`, `too_many_waiting`, `cancelled`) |
+| `labelgate_user_requests_waiting` | |
 
 Every request is logged as JSON with the user, the allowed values, the status
-and, for refused requests, the reason (`denied`).
+and, for refused requests, the reason (`denied`). With `log_queries: true`
+the log also has the request parameters as the user sent them (`params`,
+the LogQL or PromQL query before enforcement), for auditing who searched
+for what. It is off by default, because queries can contain search strings
+such as names or IDs.
 
 ## Known limitations
 

@@ -58,7 +58,11 @@ func NewHandler(cfg *config.Config, authn Authenticator) (http.Handler, error) {
 
 	resolver := policy.NewResolver(cfg.Policy)
 	m := newMetrics()
-	protected := authenticate(authn, resolver, cfg.MaxRequestBodyBytes, m, mux)
+	protected := authenticate(authn, resolver, middlewareOptions{
+		maxBody:    cfg.MaxRequestBodyBytes,
+		limiter:    newUserLimiter(cfg.Limits.MaxInFlightPerUser, cfg.Limits.MaxWaitingPerUser, m.waiting),
+		logQueries: cfg.LogQueries,
+	}, m, mux)
 
 	// /healthz and /metrics carry no log or metric data of users and need
 	// no token. With tls.client_ca_file set, they still need a client
@@ -105,9 +109,16 @@ func (s *statusRecorder) WriteHeader(code int) {
 
 func (s *statusRecorder) Unwrap() http.ResponseWriter { return s.ResponseWriter }
 
+type middlewareOptions struct {
+	maxBody    int64
+	limiter    *userLimiter
+	logQueries bool
+}
+
 // authenticate rejects requests without a valid token or without access,
-// and stores the user's access for the handlers.
-func authenticate(authn Authenticator, resolver *policy.Resolver, maxBody int64, m *metrics, next http.Handler) http.Handler {
+// limits the requests in flight per user, and stores the user's access for
+// the handlers.
+func authenticate(authn Authenticator, resolver *policy.Resolver, opts middlewareOptions, m *metrics, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
 		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
@@ -137,7 +148,43 @@ func authenticate(authn Authenticator, resolver *policy.Resolver, maxBody int64,
 		}
 		logAttrs = append(logAttrs, "admin", access.Admin, "values", access.Values)
 
-		r.Body = http.MaxBytesReader(rec, r.Body, maxBody)
+		r.Body = http.MaxBytesReader(rec, r.Body, opts.maxBody)
+		if opts.logQueries {
+			// The query as the user sent it. The handlers rebuild what
+			// goes upstream; ParseForm here does not change that. After
+			// a failed ParseForm a second call succeeds with an empty
+			// body, so the error must end the request here.
+			if err := r.ParseForm(); err != nil {
+				http.Error(rec, "invalid form: "+err.Error(), http.StatusBadRequest)
+				return
+			}
+			logAttrs = append(logAttrs, "params", r.Form)
+		}
+
+		user := id.Subject
+		if user == "" {
+			user = "username:" + id.Username
+		}
+		release, waited, err := opts.limiter.acquire(r.Context(), user)
+		if waited {
+			logAttrs = append(logAttrs, "waited", true)
+		}
+		if err != nil {
+			reason := reasonTooManyWaiting
+			status := http.StatusTooManyRequests
+			if !errors.Is(err, errTooManyWaiting) {
+				reason, status = reasonCancelled, http.StatusServiceUnavailable
+			}
+			m.limited.WithLabelValues(reason).Inc()
+			logAttrs = append(logAttrs, "denied", reason)
+			http.Error(rec, http.StatusText(status), status)
+			return
+		}
+		defer release()
+		if waited {
+			m.limited.WithLabelValues(reasonWaited).Inc()
+		}
+
 		ctx := auth.WithIdentity(r.Context(), id)
 		ctx = context.WithValue(ctx, accessKey{}, access)
 		next.ServeHTTP(rec, r.WithContext(ctx))
