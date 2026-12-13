@@ -66,8 +66,8 @@ var (
 )
 
 // routes are the data routes and the parameters forwarded for each. Not on
-// the list, and therefore refused: metadata (cannot be filtered by label),
-// status/TSDB, targets, rules, alerts, federate, remote read, admin.
+// the list, and therefore refused: status/TSDB, targets, rules, alerts,
+// federate, remote read, admin. Metadata is served by serveMetadata.
 var routes = []route{
 	{"/api/v1/query", getPost, map[string]paramKind{
 		"query": promql, "time": plain, "timeout": plain, "limit": plain, "stats": plain, "lookback_delta": plain,
@@ -117,6 +117,7 @@ func (h *Handler) Register(mux *http.ServeMux) {
 		}
 	}
 	mux.HandleFunc("GET "+Prefix+"/api/v1/status/buildinfo", h.serveInfo)
+	mux.HandleFunc("GET "+Prefix+metadataPath, h.serveMetadata)
 }
 
 func (h *Handler) headers() http.Header {

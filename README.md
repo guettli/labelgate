@@ -91,8 +91,17 @@ backend.
 |---|---|
 | `/api/v1/query`, `/query_range`, `/query_exemplars` | rewrite the PromQL |
 | `/api/v1/series`, `/labels`, `/label/{name}/values` | enforce every `match[]`, add one if missing |
+| `/api/v1/metadata` | only the metrics the user can see, see below |
 | `/api/v1/status/buildinfo` | forwarded, no data |
-| everything else (`metadata`, `status/tsdb`, `targets`, `rules`, `alerts`, `federate`, remote read, admin) | refused |
+| everything else (`status/tsdb`, `targets`, `rules`, `alerts`, `federate`, remote read, admin) | refused |
+
+Metric metadata (type, help text, unit) belongs to a metric name, not to a
+series, so no backend can filter it by label. For a restricted user
+labelgate first asks the backend for the metric names the user can see
+(`/api/v1/label/__name__/values` with the user's matcher), then returns the
+metadata of only those metrics. Grafana shows the help texts and types of
+the user's own metrics, and nothing about anyone else's. `limit` is applied
+after filtering.
 
 It works with every backend that speaks the Prometheus HTTP API:
 
@@ -249,8 +258,6 @@ and, for refused requests, the reason (`denied`).
   against 4.0.0-rc.6. Re-check it when upgrading Loki.
 - Live tail and the patterns tab of Grafana's Logs Drilldown do not work,
   because Loki does not filter them.
-- Metric metadata (`/api/v1/metadata`) is refused, so Grafana shows no help
-  texts for metrics.
 - Experimental PromQL functions and syntax (for example `info()`) are
   refused, because the parser runs with Prometheus' default options.
 - Traces (Tempo) are not supported yet.

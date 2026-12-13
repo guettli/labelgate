@@ -468,8 +468,37 @@ func testMetrics(t *testing.T, backendURL, tenant string) {
 		}
 		expectSystems(t, "series", alice.ok("POST", "/prometheus/api/v1/series", url.Values{"match[]": {every}}, hdr), "a")
 	})
+	t.Run("metadata", func(t *testing.T) {
+		metadata := func(c client, params url.Values) []string {
+			var resp struct {
+				Data map[string]json.RawMessage `json:"data"`
+			}
+			if err := json.Unmarshal(c.ok("GET", "/prometheus/api/v1/metadata", params, nil), &resp); err != nil {
+				t.Fatal(err)
+			}
+			var names []string
+			for n := range resp.Data {
+				if strings.HasPrefix(n, "it_") {
+					names = append(names, n)
+				}
+			}
+			slices.Sort(names)
+			return names
+		}
+		// Mimir stores remote-written metadata asynchronously.
+		waitFor(t, func() bool { return len(metadata(admin, nil)) == 3 })
+		if got := metadata(alice, nil); !slices.Equal(got, []string{"it_requests_total"}) {
+			t.Errorf("alice: %v", got)
+		}
+		if got := metadata(alice, url.Values{"metric": {"it_secret_total"}}); len(got) != 0 {
+			t.Errorf("alice, metric of another system: %v", got)
+		}
+		if got := metadata(admin, url.Values{"limit": {"1"}}); len(got) != 1 {
+			t.Errorf("admin, limit 1: %v", got)
+		}
+	})
 	t.Run("refused routes", func(t *testing.T) {
-		for _, p := range []string{"/prometheus/api/v1/metadata", "/prometheus/federate", "/prometheus/api/v1/status/tsdb", "/api/v1/query"} {
+		for _, p := range []string{"/prometheus/federate", "/prometheus/api/v1/status/tsdb", "/api/v1/query"} {
 			if code, _ := alice.do("GET", p, url.Values{"match[]": {every}, "query": {every}}, nil); code != http.StatusNotFound && code != http.StatusUnauthorized {
 				t.Errorf("%s: status %d", p, code)
 			}

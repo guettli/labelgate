@@ -180,7 +180,6 @@ func TestAdminIsNotRewritten(t *testing.T) {
 func TestRefusedAndForbidden(t *testing.T) {
 	mux, got := setup(t, "", restricted)
 	for _, target := range []string{
-		Prefix + "/api/v1/metadata",
 		Prefix + "/api/v1/status/tsdb",
 		Prefix + "/api/v1/targets",
 		Prefix + "/federate?match[]=up",
