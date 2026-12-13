@@ -17,6 +17,7 @@ var errTooManyWaiting = errors.New("too many requests waiting")
 // user's dashboard could use up the tenant's query capacity for everyone.
 // Requests above the limit wait (a dashboard's panels are answered one
 // after another instead of failing); requests above maxWaiting are refused.
+// A negative maxInFlight means no limit, a negative maxWaiting no waiting.
 type userLimiter struct {
 	maxInFlight int
 	maxWaiting  int
@@ -40,7 +41,7 @@ func newUserLimiter(maxInFlight, maxWaiting int, waitingGauge prometheus.Gauge) 
 // acquire waits for a slot of user. It reports whether the request had to
 // wait. The returned release must be called once the request is done.
 func (l *userLimiter) acquire(ctx context.Context, user string) (release func(), waited bool, err error) {
-	if l == nil {
+	if l == nil || l.maxInFlight < 0 {
 		return func() {}, false, nil
 	}
 	l.mu.Lock()
@@ -68,10 +69,10 @@ func (l *userLimiter) acquire(ctx context.Context, user string) (release func(),
 	}
 
 	l.mu.Lock()
-	if s.waiting >= l.maxWaiting {
+	if s.waiting >= max(l.maxWaiting, 0) {
 		l.mu.Unlock()
 		done()
-		return nil, true, errTooManyWaiting
+		return nil, false, errTooManyWaiting
 	}
 	s.waiting++
 	l.mu.Unlock()

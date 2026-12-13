@@ -3,15 +3,21 @@
 package gateway
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
+	"maps"
+	"mime"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
+	"slices"
 	"time"
 
 	"github.com/guettli/labelgate/internal/auth"
@@ -109,6 +115,47 @@ func (s *statusRecorder) WriteHeader(code int) {
 
 func (s *statusRecorder) Unwrap() http.ResponseWriter { return s.ResponseWriter }
 
+// statusClientClosedRequest is nginx' status for a client that went away.
+const statusClientClosedRequest = 499
+
+// maxLoggedValueBytes and maxLoggedParams bound the logged parameters of a
+// request, so that one request cannot write a huge log line.
+const (
+	maxLoggedValueBytes = 2048
+	maxLoggedParams     = 32
+)
+
+// requestParams returns the URL query and form body parameters of r as the
+// client sent them, without changing r for the handlers: the body is read
+// and put back, and r's form is not parsed. Malformed parts are skipped.
+func requestParams(r *http.Request) (map[string][]string, error) {
+	params, _ := url.ParseQuery(r.URL.RawQuery)
+	if r.Body != nil && r.Body != http.NoBody {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			return nil, err
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		if ct, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); ct == "application/x-www-form-urlencoded" {
+			form, _ := url.ParseQuery(string(body))
+			for k, vs := range form {
+				params[k] = append(params[k], vs...)
+			}
+		}
+	}
+	out := make(map[string][]string, min(len(params), maxLoggedParams))
+	keys := slices.Sorted(maps.Keys(params))
+	for _, k := range keys[:min(len(keys), maxLoggedParams)] {
+		for _, v := range params[k] {
+			if len(v) > maxLoggedValueBytes {
+				v = v[:maxLoggedValueBytes] + "...(truncated)"
+			}
+			out[k] = append(out[k], v)
+		}
+	}
+	return out, nil
+}
+
 type middlewareOptions struct {
 	maxBody    int64
 	limiter    *userLimiter
@@ -150,15 +197,14 @@ func authenticate(authn Authenticator, resolver *policy.Resolver, opts middlewar
 
 		r.Body = http.MaxBytesReader(rec, r.Body, opts.maxBody)
 		if opts.logQueries {
-			// The query as the user sent it. The handlers rebuild what
-			// goes upstream; ParseForm here does not change that. After
-			// a failed ParseForm a second call succeeds with an empty
-			// body, so the error must end the request here.
-			if err := r.ParseForm(); err != nil {
-				http.Error(rec, "invalid form: "+err.Error(), http.StatusBadRequest)
+			params, err := requestParams(r)
+			if err != nil {
+				// The handlers would refuse this body as well.
+				logAttrs = append(logAttrs, "denied", "unreadable_body")
+				http.Error(rec, "invalid request body", http.StatusBadRequest)
 				return
 			}
-			logAttrs = append(logAttrs, "params", r.Form)
+			logAttrs = append(logAttrs, "params", params)
 		}
 
 		user := id.Subject
@@ -170,14 +216,18 @@ func authenticate(authn Authenticator, resolver *policy.Resolver, opts middlewar
 			logAttrs = append(logAttrs, "waited", true)
 		}
 		if err != nil {
-			reason := reasonTooManyWaiting
-			status := http.StatusTooManyRequests
+			reason, status := reasonTooManyWaiting, http.StatusTooManyRequests
 			if !errors.Is(err, errTooManyWaiting) {
-				reason, status = reasonCancelled, http.StatusServiceUnavailable
+				// The client is gone. 499, as nginx records it: not a
+				// server error.
+				reason, status = reasonCancelled, statusClientClosedRequest
 			}
 			m.limited.WithLabelValues(reason).Inc()
 			logAttrs = append(logAttrs, "denied", reason)
-			http.Error(rec, http.StatusText(status), status)
+			if status == http.StatusTooManyRequests {
+				rec.Header().Set("Retry-After", "1")
+			}
+			http.Error(rec, "too many requests of this user", status)
 			return
 		}
 		defer release()

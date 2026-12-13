@@ -37,7 +37,7 @@ func TestUserLimiter(t *testing.T) {
 	waitUntil(t, func() bool { return waiting(l, "alice") == 1 })
 
 	// The fourth finds the waiting room full.
-	if _, waited, err := l.acquire(ctx, "alice"); !errors.Is(err, errTooManyWaiting) || !waited {
+	if _, waited, err := l.acquire(ctx, "alice"); !errors.Is(err, errTooManyWaiting) || waited {
 		t.Fatalf("fourth: %v %v", err, waited)
 	}
 	r1()
@@ -65,6 +65,23 @@ func TestUserLimiterCancelled(t *testing.T) {
 	release()
 	if n := users(l); n != 0 {
 		t.Errorf("%d users left", n)
+	}
+}
+
+func TestUserLimiterDisabled(t *testing.T) {
+	gauge := prometheus.NewGauge(prometheus.GaugeOpts{Name: "w"})
+	unlimited := newUserLimiter(-1, 0, gauge)
+	for range 100 {
+		if _, _, err := unlimited.acquire(context.Background(), "alice"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	noWaiting := newUserLimiter(1, -1, gauge)
+	if _, _, err := noWaiting.acquire(context.Background(), "alice"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := noWaiting.acquire(context.Background(), "alice"); !errors.Is(err, errTooManyWaiting) {
+		t.Fatalf("second: %v", err)
 	}
 }
 

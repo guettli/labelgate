@@ -53,6 +53,7 @@ prometheus:
 
 # Requests per user. Further requests wait; beyond max_waiting_per_user
 # labelgate answers 429. All users share the backends' tenant limits.
+# -1 turns the limit (or the waiting) off.
 limits:
   max_in_flight_per_user: 8
   max_waiting_per_user: 64

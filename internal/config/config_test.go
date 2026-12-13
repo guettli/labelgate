@@ -75,7 +75,7 @@ func TestParseErrors(t *testing.T) {
 		{"negative timeout", valid + "  timeout: -1s\n", "timeout must not be negative"},
 		{"server tls without key", valid + "tls:\n  cert_file: c.pem\n", "tls: cert_file and key_file are required"},
 		{"negative body", valid + "max_request_body_bytes: -1\n", "must not be negative"},
-		{"negative limit", valid + "limits: {max_in_flight_per_user: -1}\n", "limits must not be negative"},
+		{"negative limit", valid + "limits: {max_in_flight_per_user: -2}\n", "limits must be -1 or more"},
 		{"negative query size", valid + "max_query_bytes: -1\n", "max_query_bytes must not be negative"},
 		{"no upstream", "auth: {issuer: x, audience: y}\npolicy: {label: system, admin_groups: [a]}\n", "configure at least one"},
 		{"no groups", "auth: {issuer: x, audience: y}\npolicy: {label: system}\nprometheus: {url: 'http://p'}\n", "no groups and no admin_groups"},

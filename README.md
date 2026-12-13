@@ -237,9 +237,12 @@ labelgate with an admin identity.
 - Each user may have 8 requests in flight (`limits.max_in_flight_per_user`).
   Further requests wait, so a dashboard's panels load one after another
   instead of failing; beyond 64 waiting requests
-  (`limits.max_waiting_per_user`) labelgate answers 429. All users share one
-  tenant in the backends, and with it the tenant's query limits, so without
-  this one user could use them up for everyone.
+  (`limits.max_waiting_per_user`) labelgate answers 429 with `Retry-After`.
+  All users share one tenant in the backends, and with it the tenant's query
+  limits, so without this one user could use them up for everyone. The
+  limit applies to admins and service accounts too; `-1` turns it off
+  (`max_in_flight_per_user`) or turns off waiting (`max_waiting_per_user`).
+  A request whose client gives up while waiting is logged with status 499.
 - Requests to the identity provider have a timeout and are rate-limited, so
   forged tokens cannot make labelgate flood it with key refreshes.
 - Without a `tls` block labelgate serves plain HTTP and logs a warning.
@@ -266,8 +269,9 @@ Every request is logged as JSON with the user, the allowed values, the status
 and, for refused requests, the reason (`denied`). With `log_queries: true`
 the log also has the request parameters as the user sent them (`params`,
 the LogQL or PromQL query before enforcement), for auditing who searched
-for what. It is off by default, because queries can contain search strings
-such as names or IDs.
+for what; each value is cut at 2 KiB and at most 32 parameters are logged.
+It is off by default, because queries can contain search strings such as
+names or IDs.
 
 ## Known limitations
 

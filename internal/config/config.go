@@ -49,10 +49,11 @@ type Config struct {
 // the backends, and with it the tenant's query limits.
 type Limits struct {
 	// MaxInFlightPerUser is the number of requests a user may have in
-	// flight. Further requests wait. Default 8.
+	// flight. Further requests wait. Default 8; -1 means no limit.
 	MaxInFlightPerUser int `yaml:"max_in_flight_per_user"`
 	// MaxWaitingPerUser is the number of requests a user may have waiting.
-	// Further requests are refused with 429. Default 64.
+	// Further requests are refused with 429. Default 64; -1 refuses every
+	// request over max_in_flight_per_user at once.
 	MaxWaitingPerUser int `yaml:"max_waiting_per_user"`
 }
 
@@ -209,8 +210,8 @@ func (c *Config) Validate() error {
 	if c.MaxQueryBytes < 0 {
 		add("max_query_bytes must not be negative")
 	}
-	if c.Limits.MaxInFlightPerUser < 0 || c.Limits.MaxWaitingPerUser < 0 {
-		add("limits must not be negative")
+	if c.Limits.MaxInFlightPerUser < -1 || c.Limits.MaxWaitingPerUser < -1 {
+		add("limits must be -1 or more")
 	}
 
 	if !labelNameRE.MatchString(c.Policy.Label) {

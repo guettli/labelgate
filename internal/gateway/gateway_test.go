@@ -40,9 +40,10 @@ max_request_body_bytes: 64
 }
 
 type upstreamRecorder struct {
-	srv   *httptest.Server
-	count int
-	last  *http.Request
+	srv      *httptest.Server
+	count    int
+	last     *http.Request
+	lastBody string
 }
 
 func newUpstream(t *testing.T) *upstreamRecorder {
@@ -51,6 +52,8 @@ func newUpstream(t *testing.T) *upstreamRecorder {
 	u.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		u.count++
 		u.last = r
+		b, _ := io.ReadAll(r.Body)
+		u.lastBody = string(b)
 		_, _ = w.Write([]byte(`{"status":"success"}`))
 	}))
 	t.Cleanup(u.srv.Close)
