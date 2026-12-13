@@ -103,11 +103,8 @@ func TestLokiResultsCache(t *testing.T) {
 		for _, p := range []string{"/loki/api/v1/index/volume", "/loki/api/v1/index/volume_range"} {
 			// Poll with a query that differs each time, so an early,
 			// empty answer is not cached and returned forever.
-			i := 0
-			waitFor(t, func() bool {
-				i++
-				q := with(rng, "query", `{job="it", poll!="`+strconv.Itoa(i)+`"}`, "targetLabels", "system")
-				return len(volumeSystems(t, admin, p, q)) == 3
+			waitForPoll(t, func(poll string) bool {
+				return len(volumeSystems(t, admin, p, with(rng, "query", poll, "targetLabels", "system"))) == 3
 			})
 			q := with(rng, "query", all, "targetLabels", "system")
 			expectHit(t, volumeCache, func() {
@@ -159,11 +156,7 @@ func TestLokiResultsCache(t *testing.T) {
 			}
 			return s.Streams
 		}
-		i := 0
-		waitFor(t, func() bool {
-			i++
-			return streams(admin, `{job="it", poll!="`+strconv.Itoa(i)+`"}`) == 3
-		})
+		waitForPoll(t, func(poll string) bool { return streams(admin, poll) == 3 })
 		// Not {job="it"}: Loki looked up its stats before the flush, to
 		// plan the earlier queries, and has the old answer cached.
 		q := `{job="it", stats!="x"}`

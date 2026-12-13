@@ -209,7 +209,9 @@ func TestLoki(t *testing.T) {
 		for _, p := range []string{"/loki/api/v1/index/volume", "/loki/api/v1/index/volume_range"} {
 			// volume_range occasionally answers empty right after the
 			// push; wait until the admin sees all three systems.
-			waitFor(t, func() bool { return len(vol(admin, p)) == 3 })
+			waitForPoll(t, func(poll string) bool {
+				return len(volumeSystems(t, admin, p, with(rng, "query", poll, "targetLabels", "system"))) == 3
+			})
 			if got := vol(alice, p); !slices.Equal(got, []string{"a"}) {
 				t.Errorf("%s alice: %v", p, got)
 			}
@@ -227,19 +229,19 @@ func TestLoki(t *testing.T) {
 			t.Fatal(err)
 		}
 		expectStatus(t, req, http.StatusNoContent)
-		streams := func(c client) int {
+		streamsOf := func(c client, query string) int {
 			var s struct {
 				Streams int `json:"streams"`
 			}
-			if err := json.Unmarshal(c.ok("GET", "/loki/api/v1/index/stats", with(rng, "query", all), nil), &s); err != nil {
+			if err := json.Unmarshal(c.ok("GET", "/loki/api/v1/index/stats", with(rng, "query", query), nil), &s); err != nil {
 				t.Fatal(err)
 			}
 			return s.Streams
 		}
-		deadline := time.Now().Add(60 * time.Second)
-		for streams(admin) < 3 && time.Now().Before(deadline) {
-			time.Sleep(time.Second)
-		}
+		// Loki looked up the stats of {job="it"} before the flush, to plan
+		// the earlier queries, and may have that answer cached.
+		streams := func(c client) int { return streamsOf(c, `{job="it", stats!="x"}`) }
+		waitForPoll(t, func(poll string) bool { return streamsOf(admin, poll) == 3 })
 		if a, ad := streams(alice), streams(admin); a != 1 || ad != 3 {
 			t.Errorf("stats streams: alice %d admin %d", a, ad)
 		}
@@ -350,6 +352,18 @@ func waitFor(t *testing.T, cond func() bool) {
 		}
 		time.Sleep(500 * time.Millisecond)
 	}
+}
+
+// waitForPoll is waitFor for Loki requests that may be cached: cond gets
+// a query for {job="it"} that differs on each call, so an early, empty
+// answer is not cached and returned on every poll.
+func waitForPoll(t *testing.T, cond func(poll string) bool) {
+	t.Helper()
+	i := 0
+	waitFor(t, func() bool {
+		i++
+		return cond(`{job="it", poll!="` + strconv.Itoa(i) + `"}`)
+	})
 }
 
 var testSeries = []map[string]string{
