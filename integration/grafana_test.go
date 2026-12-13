@@ -25,11 +25,18 @@ import (
 func startGrafana(t *testing.T, iss *testoidc.Issuer, gatewayURL string) string {
 	t.Helper()
 	bin := binary(t, "GRAFANA_BINARY", "grafana")
-	real, err := filepath.EvalSymlinks(bin)
-	if err != nil {
-		t.Fatal(err)
+	home := os.Getenv("GRAFANA_HOME")
+	if home == "" {
+		// The unpacked release: <home>/bin/grafana.
+		real, err := filepath.EvalSymlinks(bin)
+		if err != nil {
+			t.Fatal(err)
+		}
+		home = filepath.Dir(filepath.Dir(real))
 	}
-	home := filepath.Dir(filepath.Dir(real))
+	if _, err := os.Stat(filepath.Join(home, "conf", "defaults.ini")); err != nil {
+		t.Fatalf("%s is not Grafana's home directory (no conf/defaults.ini); run the tests with `mise x --` or set GRAFANA_HOME", home)
+	}
 	dir := t.TempDir()
 	port := freePort(t)
 	base := fmt.Sprintf("http://127.0.0.1:%d", port)
@@ -73,7 +80,7 @@ level = warn
 [auth.generic_oauth]
 enabled = true
 name = test
-client_id = grafana
+client_id = %[6]s
 client_secret = secret
 scopes = openid profile email
 auth_url = %[5]s/auth
@@ -83,7 +90,7 @@ login_attribute_path = preferred_username
 groups_attribute_path = groups
 allow_sign_up = true
 use_pkce = true
-`, port, base, dir, prov, iss.URL)
+`, port, base, dir, prov, iss.URL, testoidc.ClientID)
 	cfg := filepath.Join(dir, "grafana.ini")
 	if err := os.WriteFile(cfg, []byte(ini), 0o600); err != nil {
 		t.Fatal(err)
@@ -158,7 +165,8 @@ func grafanaQueryStatus(t *testing.T, c *http.Client, grafanaURL, dsType, dsUID,
 
 // TestGrafana is the end-to-end test: real Grafana logs users in with
 // OIDC and queries Loki and Prometheus through labelgate, forwarding the
-// user's token, as in production.
+// user's access token, as in production. The ID token has another
+// audience, so labelgate would refuse it if Grafana sent that instead.
 func TestGrafana(t *testing.T) {
 	lokiURL := startLoki(t, lokiOptions{})
 	pushLogs(t, lokiURL, "prod", "it", 5, "a", "b", "c")
@@ -197,7 +205,8 @@ func TestGrafana(t *testing.T) {
 	t.Run("user without group", func(t *testing.T) {
 		for _, ds := range [][3]string{{"loki", "loki", `{job="it"}`}, {"prometheus", "prom", `{__name__=~"it_.*"}`}} {
 			code, body := grafanaQueryStatus(t, eve, grafanaURL, ds[0], ds[1], ds[2])
-			if code == http.StatusOK || !strings.Contains(body, `"status":403`) || strings.Contains(body, `system`) {
+			if code != http.StatusBadRequest || !strings.Contains(body, `"status":403`) ||
+				!strings.Contains(body, `"errorSource":"downstream"`) || strings.Contains(body, `system`) {
 				t.Errorf("eve, %s: %d %s", ds[0], code, tail([]byte(body), 800))
 			}
 		}

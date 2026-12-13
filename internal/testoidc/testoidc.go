@@ -9,6 +9,7 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -22,8 +23,14 @@ import (
 	"github.com/go-jose/go-jose/v4/jwt"
 )
 
-// Audience is the audience tokens are issued for by default.
+// Audience is the audience tokens are issued for by default, and the
+// audience of access tokens from the authorization code flow.
 const Audience = "grafana"
+
+// ClientID is the OAuth client that logs users in with the authorization
+// code flow (Grafana). Its ID tokens have this audience, so labelgate,
+// which expects Audience, accepts only the access token.
+const ClientID = "grafana-ui"
 
 // Issuer is a running test issuer.
 type Issuer struct {
@@ -125,13 +132,20 @@ func (i *Issuer) token(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]string{"error": "invalid_grant"})
 		return
 	}
-	tok, err := i.sign(claims)
+	access, err := i.sign(claims)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	idClaims := maps.Clone(claims)
+	idClaims["aud"] = ClientID
+	id, err := i.sign(idClaims)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
 	writeJSON(w, map[string]any{
-		"access_token": tok, "id_token": tok, "token_type": "Bearer", "expires_in": 3600,
+		"access_token": access, "id_token": id, "token_type": "Bearer", "expires_in": 3600,
 	})
 }
 
