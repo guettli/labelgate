@@ -169,7 +169,7 @@ func with(v url.Values, kv ...string) url.Values {
 }
 
 func TestLoki(t *testing.T) {
-	lokiURL := startLoki(t)
+	lokiURL := startLoki(t, lokiOptions{})
 	pushLogs(t, lokiURL, "prod", "it", 30, "a", "b", "c")
 	pushLogs(t, lokiURL, "test", "it", 1, "a", "c")
 
@@ -205,35 +205,17 @@ func TestLoki(t *testing.T) {
 	})
 	t.Run("volume", func(t *testing.T) {
 		q := with(rng, "query", all, "targetLabels", "system")
-		vol := func(c client, path string) []string {
-			var resp struct {
-				Data struct {
-					Result []struct {
-						Metric map[string]string `json:"metric"`
-					} `json:"result"`
-				} `json:"data"`
-			}
-			if err := json.Unmarshal(c.ok("GET", path, q, nil), &resp); err != nil {
-				t.Fatal(err)
-			}
-			var out []string
-			for _, r := range resp.Data.Result {
-				out = append(out, r.Metric["system"])
-			}
-			slices.Sort(out)
-			return out
-		}
+		vol := func(c client, path string) []string { return volumeSystems(t, c, path, q) }
 		for _, p := range []string{"/loki/api/v1/index/volume", "/loki/api/v1/index/volume_range"} {
 			// volume_range occasionally answers empty right after the
 			// push; wait until the admin sees all three systems.
-			deadline := time.Now().Add(30 * time.Second)
-			for len(slices.Compact(vol(admin, p))) < 3 && time.Now().Before(deadline) {
-				time.Sleep(500 * time.Millisecond)
-			}
-			if got := slices.Compact(vol(alice, p)); !slices.Equal(got, []string{"a"}) {
+			waitForPoll(t, func(poll string) bool {
+				return len(volumeSystems(t, admin, p, with(rng, "query", poll, "targetLabels", "system"))) == 3
+			})
+			if got := vol(alice, p); !slices.Equal(got, []string{"a"}) {
 				t.Errorf("%s alice: %v", p, got)
 			}
-			if got := slices.Compact(vol(both, p)); !slices.Equal(got, []string{"a", "b"}) {
+			if got := vol(both, p); !slices.Equal(got, []string{"a", "b"}) {
 				t.Errorf("%s both: %v", p, got)
 			}
 		}
@@ -247,19 +229,19 @@ func TestLoki(t *testing.T) {
 			t.Fatal(err)
 		}
 		expectStatus(t, req, http.StatusNoContent)
-		streams := func(c client) int {
+		streamsOf := func(c client, query string) int {
 			var s struct {
 				Streams int `json:"streams"`
 			}
-			if err := json.Unmarshal(c.ok("GET", "/loki/api/v1/index/stats", with(rng, "query", all), nil), &s); err != nil {
+			if err := json.Unmarshal(c.ok("GET", "/loki/api/v1/index/stats", with(rng, "query", query), nil), &s); err != nil {
 				t.Fatal(err)
 			}
 			return s.Streams
 		}
-		deadline := time.Now().Add(60 * time.Second)
-		for streams(admin) < 3 && time.Now().Before(deadline) {
-			time.Sleep(time.Second)
-		}
+		// Loki looked up the stats of {job="it"} before the flush, to plan
+		// the earlier queries, and may have that answer cached.
+		streams := func(c client) int { return streamsOf(c, `{job="it", stats!="x"}`) }
+		waitForPoll(t, func(poll string) bool { return streamsOf(admin, poll) == 3 })
 		if a, ad := streams(alice), streams(admin); a != 1 || ad != 3 {
 			t.Errorf("stats streams: alice %d admin %d", a, ad)
 		}
@@ -335,6 +317,52 @@ func TestLoki(t *testing.T) {
 		if !slices.Equal(got, []string{"prod/a", "test/a"}) {
 			t.Errorf("streams %v", got)
 		}
+	})
+}
+
+// volumeSystems returns the distinct systems in a Loki volume response.
+func volumeSystems(t *testing.T, c client, path string, q url.Values) []string {
+	t.Helper()
+	var resp struct {
+		Data struct {
+			Result []struct {
+				Metric map[string]string `json:"metric"`
+			} `json:"result"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(c.ok("GET", path, q, nil), &resp); err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, r := range resp.Data.Result {
+		out = append(out, r.Metric["system"])
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+// waitFor polls cond for up to 30 seconds. Some Loki endpoints answer
+// empty for a moment right after a push.
+func waitFor(t *testing.T, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatal("condition not met within 30s")
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+}
+
+// waitForPoll is waitFor for Loki requests that may be cached: cond gets
+// a query for {job="it"} that differs on each call, so an early, empty
+// answer is not cached and returned on every poll.
+func waitForPoll(t *testing.T, cond func(poll string) bool) {
+	t.Helper()
+	i := 0
+	waitFor(t, func() bool {
+		i++
+		return cond(`{job="it", poll!="` + strconv.Itoa(i) + `"}`)
 	})
 }
 

@@ -58,6 +58,14 @@ lbac:
   enabled: true
 ```
 
+Loki's results caches keep users apart: with Loki 4.0.0-rc.6 the
+integration tests send the same query as different users and check that no
+one gets a result cached for someone else. They check the caches Loki
+actually uses for this: metric range queries, label values, series, volume
+and index stats. Loki 4.0.0-rc.6 does not serve log queries with results or
+instant metric queries from its cache, so those are not covered. Re-check
+when upgrading Loki.
+
 Without `lbac.enabled`, Loki ignores the header and every user sees
 everything. Make sure that Loki is reachable only through labelgate, for
 example with mTLS between labelgate and Loki.
