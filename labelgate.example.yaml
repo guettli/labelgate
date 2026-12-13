@@ -13,7 +13,8 @@ tls:
 auth:
   # OIDC issuer; its discovery document and signing keys are fetched at start.
   issuer: https://idp.example.com/realms/main
-  # Expected "aud" claim, usually Grafana's OAuth client ID.
+  # Expected "aud" claim, usually Grafana's OAuth client ID. One value or a
+  # list; a token is accepted if its "aud" contains any of them.
   audience: grafana
   # Grafana's "Forward OAuth Identity" sends the access token as
   # "Authorization: Bearer ..." and the ID token as X-ID-Token.

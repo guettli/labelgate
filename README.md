@@ -207,6 +207,11 @@ Create one data source per backend, both pointing at labelgate:
 - Enable **Forward OAuth Identity**, so Grafana sends the user's token.
   The default `token_header: Authorization` validates the access token; use
   `X-ID-Token` to validate the ID token instead.
+- `auth.audience` may be a list; a token is accepted if its `aud` contains
+  any of the values. Keycloak access tokens carry `aud: account` unless an
+  audience mapper adds Grafana's client ID. Add the mapper; do not put
+  `account` into the list, because then labelgate accepts tokens issued to
+  any client of the realm.
 - With `tls.client_ca_file` set, add Grafana's client certificate under
   **TLS Client Auth**.
 

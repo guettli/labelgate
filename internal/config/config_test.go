@@ -52,13 +52,29 @@ func TestParseValidAndDefaults(t *testing.T) {
 	}
 }
 
+func TestAudienceList(t *testing.T) {
+	c, err := Parse([]byte(strings.Replace(valid, "audience: grafana", "audience: [grafana, account]", 1)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(c.Auth.Audience) != 2 || c.Auth.Audience[1] != "account" {
+		t.Errorf("audience %v", c.Auth.Audience)
+	}
+}
+
 func TestParseErrors(t *testing.T) {
 	tests := []struct {
 		name, yaml, want string
 	}{
 		{"unknown key", valid + "unknown: 1\n", "field unknown not found"},
 		{"no issuer", strings.Replace(valid, "issuer: https://idp.example", "issuer: ''", 1), "auth.issuer is required"},
-		{"no audience", strings.Replace(valid, "audience: grafana", "audience: ''", 1), "auth.audience is required"},
+		{"empty audience", strings.Replace(valid, "audience: grafana", "audience: ''", 1), "auth.audience: empty value"},
+		{"no audience", strings.Replace(valid, "audience: grafana", "audience: []", 1), "auth.audience is required"},
+		{"null audience", strings.Replace(valid, "audience: grafana", "audience:", 1), "auth.audience is required"},
+		{"missing audience", strings.Replace(valid, "  audience: grafana\n", "", 1), "auth.audience is required"},
+		{"null in audience list", strings.Replace(valid, "audience: grafana", "audience: [grafana, null]", 1), "null in a list"},
+		{"audience map", strings.Replace(valid, "audience: grafana", "audience: {a: b}", 1), "parse config"},
+		{"audience number list", strings.Replace(valid, "audience: grafana", "audience: [[1]]", 1), "parse config"},
 		{"bad label", strings.Replace(valid, "label: system", "label: 'sys-tem'", 1), "not a valid label name"},
 		{"bad upstream label", strings.Replace(valid, "label: service", "label: '1x'", 1), "prometheus: label"},
 		{"group without values", strings.Replace(valid, "team-a: [a]", "team-a: []", 1), "policy.groups.team-a: no label values"},

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -27,6 +28,7 @@ type Identity struct {
 // Authenticator validates tokens.
 type Authenticator struct {
 	verifier      *oidc.IDTokenVerifier
+	audiences     []string
 	header        string
 	groupsClaim   string
 	usernameClaim string
@@ -35,6 +37,11 @@ type Authenticator struct {
 // New fetches the issuer's discovery document. The signing keys are fetched
 // on first use and again when a token names an unknown key ID.
 func New(ctx context.Context, cfg config.Auth) (*Authenticator, error) {
+	// go-oidc's own audience check is off (see below), so an empty
+	// audience must never get this far.
+	if len(cfg.Audience) == 0 || slices.Contains(cfg.Audience, "") {
+		return nil, errors.New("auth: audience must be set and not empty")
+	}
 	// A timeout, so a hanging identity provider cannot block key refreshes
 	// forever, and a rate limit, so forged tokens with unknown key IDs
 	// cannot turn into a stream of requests to the identity provider.
@@ -51,7 +58,10 @@ func New(ctx context.Context, cfg config.Auth) (*Authenticator, error) {
 		return nil, fmt.Errorf("oidc discovery for %s: %w", cfg.Issuer, err)
 	}
 	return &Authenticator{
-		verifier:      provider.Verifier(&oidc.Config{ClientID: cfg.Audience}),
+		// go-oidc checks a single client ID; labelgate accepts any of
+		// the configured audiences and checks them itself.
+		verifier:      provider.Verifier(&oidc.Config{SkipClientIDCheck: true}),
+		audiences:     cfg.Audience,
 		header:        cfg.TokenHeader,
 		groupsClaim:   cfg.GroupsClaim,
 		usernameClaim: cfg.UsernameClaim,
@@ -101,6 +111,9 @@ func (a *Authenticator) Authenticate(ctx context.Context, r *http.Request) (Iden
 	tok, err := a.verifier.Verify(ctx, raw)
 	if err != nil {
 		return Identity{}, err
+	}
+	if !slices.ContainsFunc(tok.Audience, func(aud string) bool { return slices.Contains(a.audiences, aud) }) {
+		return Identity{}, fmt.Errorf("audience %v is not one of %v", tok.Audience, a.audiences)
 	}
 	var claims map[string]any
 	if err := tok.Claims(&claims); err != nil {
