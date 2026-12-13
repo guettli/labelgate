@@ -13,18 +13,15 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
-# The backends for the integration tests are large (Grafana alone is about
-# 500 MB); only the test job installs them.
-env:
-  BACKENDS: http:grafana,github:grafana/loki,github:grafana/mimir,aqua:prometheus/prometheus,aqua:thanos-io/thanos
-
 jobs:
   lint:
     name: Lint and hooks
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
-      MISE_DISABLE_TOOLS: ${{ env.BACKENDS }}
+      # The backends for the integration tests are large (Grafana alone is
+      # about 500 MB); only the test job installs them.
+      MISE_DISABLE_TOOLS: http:grafana,github:grafana/loki,github:grafana/mimir,aqua:prometheus/prometheus,aqua:thanos-io/thanos
     steps:
       - uses: actions/checkout@v7
         with:
@@ -89,7 +86,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
-      MISE_DISABLE_TOOLS: ${{ env.BACKENDS }}
+      # The backends for the integration tests are large (Grafana alone is
+      # about 500 MB); only the test job installs them.
+      MISE_DISABLE_TOOLS: http:grafana,github:grafana/loki,github:grafana/mimir,aqua:prometheus/prometheus,aqua:thanos-io/thanos
     steps:
       - uses: actions/checkout@v7
       - uses: jdx/mise-action@v5
