@@ -167,6 +167,14 @@ trusted component. It needs multi-tenant queries in the backend: Loki with
 `querier.multi_tenant_queries_enabled: true`, Mimir with
 `tenant_federation.enabled: true`. **Prometheus and Thanos ignore the tenant
 header; with `tenant_per_value` every user would read everything there.**
+labelgate logs a warning at start when it is set for metrics.
+
+Policy values must be valid tenant IDs (at most 150 of `a-z A-Z 0-9 ! - _ .
+* ' ( )`, not `.` or `..`), and each must be in the upstream's `tenant`,
+so admins can read it; labelgate refuses to start otherwise. Loki and Mimir
+add a `__tenant_id__` label to results only when more than one tenant is
+read, so a user with one tenant sees results without it, and a user with
+several sees it on every series.
 
 ## Why not lgtm-lbac-proxy?
 

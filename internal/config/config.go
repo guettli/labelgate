@@ -5,9 +5,11 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -289,10 +291,20 @@ func (c *Config) Validate() error {
 		if u.Tenant == "" {
 			add("%s: tenant_per_value needs tenant, the admins' tenants", name)
 		}
-		for g, values := range c.Policy.Groups {
-			for _, v := range values {
-				if _, err := Tenants(v); err != nil || strings.Contains(v, "|") {
-					add("%s: tenant_per_value: policy.groups.%s: %q is not a valid tenant name", name, g, v)
+		adminTenants := map[string]bool{}
+		for _, t := range strings.Split(u.Tenant, "|") {
+			adminTenants[t] = true
+			if !validTenantID(t) {
+				add("%s: tenant %q is not a valid tenant ID", name, t)
+			}
+		}
+		for _, g := range slices.Sorted(maps.Keys(c.Policy.Groups)) {
+			for _, v := range c.Policy.Groups[g] {
+				switch {
+				case !validTenantID(v):
+					add("%s: tenant_per_value: policy.groups.%s: %q is not a valid tenant ID", name, g, v)
+				case !adminTenants[v]:
+					add("%s: tenant_per_value: policy.groups.%s: tenant %q is not in tenant, so admins cannot read it", name, g, v)
 				}
 			}
 		}
@@ -342,6 +354,14 @@ func validateUpstream(name string, u *Upstream, tenantRequired bool) []error {
 		add("timeout must not be negative")
 	}
 	return errs
+}
+
+// tenantIDRE is the tenant ID syntax of Loki and Mimir: at most 150 of
+// these characters, and not "." or "..".
+var tenantIDRE = regexp.MustCompile(`^[a-zA-Z0-9!._*'()-]{1,150}$`)
+
+func validTenantID(t string) bool {
+	return tenantIDRE.MatchString(t) && t != "." && t != ".."
 }
 
 // Tenants splits an X-Scope-OrgID value on "|" as Loki and Mimir do, and

@@ -98,8 +98,13 @@ func TestParseErrors(t *testing.T) {
 		{"empty group name", strings.Replace(valid, "team-a: [a]", "'': [a]", 1), "empty group name"},
 		{"not yaml", "[", "parse config"},
 		{"tenant per value without tenant", strings.Replace(valid, "  tenant: prod\n  label: service", "  tenant_per_value: true\n  label: service", 1), "prometheus: tenant_per_value needs tenant"},
-		{"tenant per value bad value", strings.Replace(strings.Replace(valid, "team-a: [a]", "team-a: ['a|x']", 1), "  label: service", "  tenant_per_value: true\n  label: service", 1), `"a|x" is not a valid tenant name`},
-		{"tenant per value space", strings.Replace(strings.Replace(valid, "team-a: [a]", "team-a: ['a x']", 1), "url: https://loki.example", "url: https://loki.example\n  tenant_per_value: true", 1), "loki: tenant_per_value: policy.groups.team-a"},
+		{"tenant per value bad value", tenantPerValue("'a|x'", "prod"), `"a|x" is not a valid tenant ID`},
+		{"tenant per value space", tenantPerValue("'a x'", "prod"), `"a x" is not a valid tenant ID`},
+		{"tenant per value dot", tenantPerValue("'..'", "prod"), `".." is not a valid tenant ID`},
+		{"tenant per value slash", tenantPerValue("a/b", "prod"), `"a/b" is not a valid tenant ID`},
+		{"tenant per value too long", tenantPerValue(strings.Repeat("x", 151), "prod"), "is not a valid tenant ID"},
+		{"tenant per value bad admin tenant", tenantPerValue("a", "'a|b c'"), `tenant "b c" is not a valid tenant ID`},
+		{"tenant per value not readable by admins", tenantPerValue("a", "'b|c'"), `tenant "a" is not in tenant, so admins cannot read it`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -141,5 +146,19 @@ func TestExampleConfigsAreValid(t *testing.T) {
 		if _, err := Load(p); err != nil {
 			t.Errorf("%s: %v", p, err)
 		}
+	}
+}
+
+// tenantPerValue returns the valid config with tenant_per_value on Loki,
+// team-a's values set to value and Loki's tenant to tenant.
+func tenantPerValue(value, tenant string) string {
+	c := strings.Replace(valid, "team-a: [a]", "team-a: ["+value+"]", 1)
+	c = strings.Replace(c, "team-b: [b, c]", "team-b: [b]", 1)
+	return strings.Replace(c, "url: https://loki.example\n  tenant: prod", "url: https://loki.example\n  tenant: "+tenant+"\n  tenant_per_value: true", 1)
+}
+
+func TestTenantPerValueValid(t *testing.T) {
+	if _, err := Parse([]byte(tenantPerValue("a", "'a|b'"))); err != nil {
+		t.Fatal(err)
 	}
 }

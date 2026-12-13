@@ -60,6 +60,10 @@ func NewHandler(cfg *config.Config, authn Authenticator) (http.Handler, error) {
 		if err != nil {
 			return nil, fmt.Errorf("prometheus: %w", err)
 		}
+		if cfg.Prometheus.TenantPerValue {
+			slog.Warn("prometheus: tenant_per_value is on; the backend must be Mimir or Cortex with tenant federation, " +
+				"Prometheus and Thanos ignore the tenant and would show every user everything")
+		}
 		prom.New(p, cfg.Prometheus.Tenant, cfg.LabelFor(cfg.Prometheus), cfg.MaxQueryBytes, accessFromRequest).
 			TenantPerValue(cfg.Prometheus.TenantPerValue).Register(mux)
 	}

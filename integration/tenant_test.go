@@ -3,7 +3,9 @@
 package integration
 
 import (
+	"net/http"
 	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/guettli/labelgate/internal/testoidc"
@@ -31,6 +33,17 @@ func TestTenantPerValue(t *testing.T) {
 		expectSystems(t, "admin", client{t, gw, admin}.ok("GET", "/loki/api/v1/query_range", q, nil), "from-a", "from-b", "from-c")
 		spoofed := map[string]string{"X-Scope-OrgID": "c", "Connection": "X-Scope-OrgID"}
 		expectSystems(t, "spoofed", client{t, gw, alice}.ok("GET", "/loki/api/v1/query_range", q, spoofed), "from-a")
+		c := client{t, gw, both}
+		rng := timeRange()
+		expectSystems(t, "label values", c.ok("GET", "/loki/api/v1/label/system/values", rng, nil), "from-a", "from-b")
+		expectSystems(t, "series", c.ok("GET", "/loki/api/v1/series", with(rng, "match[]", `{job="it"}`), nil), "from-a", "from-b")
+		expectSystems(t, "series without match", c.ok("GET", "/loki/api/v1/series", rng, nil), "from-a", "from-b")
+		waitForPoll(t, func(poll string) bool {
+			return len(volumeSystems(t, client{t, gw, admin}, "/loki/api/v1/index/volume", with(rng, "query", poll, "targetLabels", "system"))) == 3
+		})
+		if got := volumeSystems(t, c, "/loki/api/v1/index/volume", with(rng, "query", `{job="it"}`, "targetLabels", "system")); len(got) != 2 {
+			t.Errorf("volume: %v", got)
+		}
 	})
 	t.Run("mimir", func(t *testing.T) {
 		mimirURL := startMimir(t)
@@ -44,5 +57,17 @@ func TestTenantPerValue(t *testing.T) {
 		})
 		expectSystems(t, "alice", client{t, gw, alice}.ok("GET", "/prometheus/api/v1/query", q, nil), "from-a")
 		expectSystems(t, "both", client{t, gw, both}.ok("POST", "/prometheus/api/v1/query", q, nil), "from-a", "from-b")
+		c := client{t, gw, alice}
+		spoofed := map[string]string{"X-Scope-OrgID": "c", "Connection": "X-Scope-OrgID"}
+		expectSystems(t, "spoofed", c.ok("GET", "/prometheus/api/v1/query", q, spoofed), "from-a")
+		expectSystems(t, "label values", c.ok("GET", "/prometheus/api/v1/label/system/values", nil, nil), "from-a")
+		expectSystems(t, "series", c.ok("GET", "/prometheus/api/v1/series", url.Values{"match[]": {`{job="it"}`}}, nil), "from-a")
+		// Mimir refuses series without match[].
+		if code, _ := c.do("GET", "/prometheus/api/v1/series", nil, nil); code != http.StatusBadRequest {
+			t.Errorf("series without match[]: status %d", code)
+		}
+		if body := string(c.ok("GET", "/prometheus/api/v1/metadata", nil, nil)); !strings.Contains(body, "it_requests_total") {
+			t.Errorf("metadata: %s", body)
+		}
 	})
 }

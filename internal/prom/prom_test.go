@@ -308,6 +308,8 @@ func TestTenantPerValue(t *testing.T) {
 	if q.query.Get("query") != "up" || q.header.Get(TenantHeader) != "a|b" {
 		t.Errorf("query %q, tenant %q", q.query.Get("query"), q.header.Get(TenantHeader))
 	}
+	// No match[] is added: the tenant restricts, not a selector. Mimir
+	// refuses series without match[].
 	if series.query.Has("match[]") || series.header.Get(TenantHeader) != "a|b" {
 		t.Errorf("series %v, tenant %q", series.query, series.header.Get(TenantHeader))
 	}
