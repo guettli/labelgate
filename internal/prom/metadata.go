@@ -70,13 +70,19 @@ func (h *Handler) serveMetadata(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if a.Admin {
+	if h.restrictedByTenant(a) && len(a.Values) == 0 {
+		apiError(w, http.StatusForbidden, "forbidden")
+		return
+	}
+	// Metadata is kept per tenant, so a user restricted by tenant gets the
+	// tenants' metadata as it is.
+	if a.Admin || h.restrictedByTenant(a) {
 		r.URL.Path = metadataPath
 		r.URL.RawPath = ""
 		r.URL.RawQuery = params.Encode()
 		r.Body = http.NoBody
 		r.ContentLength = 0
-		h.proxy.ServeHTTP(w, upstream.WithHeaders(r, h.headers()))
+		h.proxy.ServeHTTP(w, upstream.WithHeaders(r, h.headersFor(a)))
 		return
 	}
 	limit, err := optionalInt(params.Get("limit"))

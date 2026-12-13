@@ -31,6 +31,10 @@ policy:
   # Members of these groups read everything.
   admin_groups: [platform]
 
+# To separate systems by tenant instead of by label, set tenant_per_value:
+# true on an upstream; the policy values are then tenant names and `tenant`
+# is what admins read. Only for Loki and Mimir/Cortex, see the README.
+#
 # Loki 4+ with `lbac.enabled: true`. labelgate sends the policy in the
 # X-Prom-Label-Policy header and Loki filters.
 loki:

@@ -52,14 +52,16 @@ func NewHandler(cfg *config.Config, authn Authenticator) (http.Handler, error) {
 		if err != nil {
 			return nil, fmt.Errorf("loki: %w", err)
 		}
-		loki.New(p, cfg.Loki.Tenant, tenants, cfg.LabelFor(cfg.Loki), accessFromRequest).Register(mux)
+		loki.New(p, cfg.Loki.Tenant, tenants, cfg.LabelFor(cfg.Loki), accessFromRequest).
+			TenantPerValue(cfg.Loki.TenantPerValue).Register(mux)
 	}
 	if cfg.Prometheus != nil {
 		p, err := upstream.New(cfg.Prometheus)
 		if err != nil {
 			return nil, fmt.Errorf("prometheus: %w", err)
 		}
-		prom.New(p, cfg.Prometheus.Tenant, cfg.LabelFor(cfg.Prometheus), cfg.MaxQueryBytes, accessFromRequest).Register(mux)
+		prom.New(p, cfg.Prometheus.Tenant, cfg.LabelFor(cfg.Prometheus), cfg.MaxQueryBytes, accessFromRequest).
+			TenantPerValue(cfg.Prometheus.TenantPerValue).Register(mux)
 	}
 
 	resolver := policy.NewResolver(cfg.Policy)

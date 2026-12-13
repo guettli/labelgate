@@ -22,6 +22,11 @@ type recorded struct {
 
 func setup(t *testing.T, tenant string, access *policy.Access) (*http.ServeMux, *[]recorded) {
 	t.Helper()
+	return setupWith(t, tenant, false, access)
+}
+
+func setupWith(t *testing.T, tenant string, tenantPerValue bool, access *policy.Access) (*http.ServeMux, *[]recorded) {
+	t.Helper()
 	var got []recorded
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
@@ -41,7 +46,7 @@ func setup(t *testing.T, tenant string, access *policy.Access) (*http.ServeMux, 
 		return *access, true
 	}
 	mux := http.NewServeMux()
-	New(p, tenant, "system", 4096, accessFn).Register(mux)
+	New(p, tenant, "system", 4096, accessFn).TenantPerValue(tenantPerValue).Register(mux)
 	return mux, &got
 }
 
@@ -285,5 +290,44 @@ func TestPostContentTypeIsEnforced(t *testing.T) {
 	}
 	if m := last.body.Get("match[]"); m != `{system=~"a|b"}` {
 		t.Errorf("match[] %q", m)
+	}
+}
+
+func TestTenantPerValue(t *testing.T) {
+	mux, got := setupWith(t, "a|b|c", true, restricted)
+	if w := do(t, mux, http.MethodGet, Prefix+"/api/v1/query?query=up", nil); w.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", w.Code, w.Body)
+	}
+	if w := do(t, mux, http.MethodGet, Prefix+"/api/v1/series", nil); w.Code != http.StatusOK {
+		t.Fatalf("series: status %d: %s", w.Code, w.Body)
+	}
+	if w := do(t, mux, http.MethodGet, Prefix+"/api/v1/metadata?limit=1", nil); w.Code != http.StatusOK {
+		t.Fatalf("metadata: status %d: %s", w.Code, w.Body)
+	}
+	q, series, md := (*got)[0], (*got)[1], (*got)[2]
+	if q.query.Get("query") != "up" || q.header.Get(TenantHeader) != "a|b" {
+		t.Errorf("query %q, tenant %q", q.query.Get("query"), q.header.Get(TenantHeader))
+	}
+	if series.query.Has("match[]") || series.header.Get(TenantHeader) != "a|b" {
+		t.Errorf("series %v, tenant %q", series.query, series.header.Get(TenantHeader))
+	}
+	if md.path != "/mimir/api/v1/metadata" || md.query.Get("limit") != "1" || md.header.Get(TenantHeader) != "a|b" {
+		t.Errorf("metadata %s %v, tenant %q", md.path, md.query, md.header.Get(TenantHeader))
+	}
+
+	mux, got = setupWith(t, "a|b|c", true, &policy.Access{Admin: true})
+	do(t, mux, http.MethodGet, Prefix+"/api/v1/query?query=up", nil)
+	if h := (*got)[0].header.Get(TenantHeader); h != "a|b|c" {
+		t.Errorf("admin tenant %q", h)
+	}
+
+	mux, got = setupWith(t, "a|b|c", true, &policy.Access{})
+	for _, target := range []string{"/api/v1/query?query=up", "/api/v1/metadata"} {
+		if w := do(t, mux, http.MethodGet, Prefix+target, nil); w.Code != http.StatusForbidden {
+			t.Errorf("%s no values: status %d", target, w.Code)
+		}
+	}
+	if len(*got) != 0 {
+		t.Errorf("forwarded %d", len(*got))
 	}
 }

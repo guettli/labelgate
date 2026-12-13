@@ -241,6 +241,8 @@ func startMimir(t *testing.T) string {
 	httpPort, grpcPort := freePort(t), freePort(t)
 	cfg := fmt.Sprintf(`target: all
 multitenancy_enabled: true
+tenant_federation:
+  enabled: true
 server:
   http_listen_address: 127.0.0.1
   http_listen_port: %d

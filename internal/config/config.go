@@ -140,6 +140,14 @@ type Upstream struct {
 	Tenant string `yaml:"tenant"`
 	// Label overrides Policy.Label for this upstream.
 	Label string `yaml:"label"`
+	// TenantPerValue separates groups by tenant instead of by label: a
+	// restricted user's label values are sent as the tenants to read
+	// (X-Scope-OrgID "a|b"), and nothing is filtered by label. Tenant
+	// stays the admins' tenant list. Only for backends that keep tenants
+	// apart: Loki (with querier.multi_tenant_queries_enabled) and Mimir or
+	// Cortex (with tenant federation). Prometheus and Thanos ignore the
+	// header, so there every user would read everything.
+	TenantPerValue bool `yaml:"tenant_per_value"`
 	// TLS configures the connection to the upstream (CA, client cert).
 	TLS *ClientTLS `yaml:"tls"`
 	// BearerTokenFile, if set, is read at start and sent as
@@ -274,6 +282,21 @@ func (c *Config) Validate() error {
 		}
 	}
 
+	for name, u := range map[string]*Upstream{"loki": c.Loki, "prometheus": c.Prometheus} {
+		if u == nil || !u.TenantPerValue {
+			continue
+		}
+		if u.Tenant == "" {
+			add("%s: tenant_per_value needs tenant, the admins' tenants", name)
+		}
+		for g, values := range c.Policy.Groups {
+			for _, v := range values {
+				if _, err := Tenants(v); err != nil || strings.Contains(v, "|") {
+					add("%s: tenant_per_value: policy.groups.%s: %q is not a valid tenant name", name, g, v)
+				}
+			}
+		}
+	}
 	if c.Loki == nil && c.Prometheus == nil {
 		add("configure at least one of loki and prometheus")
 	}

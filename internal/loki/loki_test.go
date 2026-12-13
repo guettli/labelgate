@@ -21,6 +21,11 @@ type recorded struct {
 
 func setup(t *testing.T, tenant string, access *policy.Access) (*http.ServeMux, *[]recorded) {
 	t.Helper()
+	return setupWith(t, tenant, false, access)
+}
+
+func setupWith(t *testing.T, tenant string, tenantPerValue bool, access *policy.Access) (*http.ServeMux, *[]recorded) {
+	t.Helper()
 	var got []recorded
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		got = append(got, recorded{r.Method, r.URL.Path, r.URL.RawQuery, r.Header.Clone()})
@@ -41,7 +46,7 @@ func setup(t *testing.T, tenant string, access *policy.Access) (*http.ServeMux, 
 		return *access, true
 	}
 	mux := http.NewServeMux()
-	New(p, tenant, tenants, "system", accessFn).Register(mux)
+	New(p, tenant, tenants, "system", accessFn).TenantPerValue(tenantPerValue).Register(mux)
 	return mux, &got
 }
 
@@ -166,5 +171,27 @@ func TestPolicyHeaderValues(t *testing.T) {
 	}
 	if _, err := PolicyHeaderValues([]string{"prod"}, "system", policy.Access{}); err == nil {
 		t.Error("no values: no error")
+	}
+}
+
+func TestTenantPerValue(t *testing.T) {
+	mux, got := setupWith(t, "a|b|c", true, &policy.Access{Values: []string{"a", "b"}})
+	if code := do(mux, http.MethodGet, "/loki/api/v1/query_range?query={x=\"y\"}", map[string]string{"X-Scope-OrgID": "c"}); code != http.StatusOK {
+		t.Fatalf("status %d", code)
+	}
+	h := (*got)[0].header
+	if h.Get(TenantHeader) != "a|b" || h.Get(PolicyHeader) != "" {
+		t.Errorf("tenant %q, policy %q", h.Get(TenantHeader), h.Get(PolicyHeader))
+	}
+
+	mux, got = setupWith(t, "a|b|c", true, &policy.Access{Admin: true})
+	do(mux, http.MethodGet, "/loki/api/v1/query_range?query={x=\"y\"}", nil)
+	if h := (*got)[0].header; h.Get(TenantHeader) != "a|b|c" || h.Get(PolicyHeader) != "" {
+		t.Errorf("admin: tenant %q, policy %q", h.Get(TenantHeader), h.Get(PolicyHeader))
+	}
+
+	mux, got = setupWith(t, "a|b|c", true, &policy.Access{})
+	if code := do(mux, http.MethodGet, "/loki/api/v1/query_range?query={x=\"y\"}", nil); code != http.StatusForbidden || len(*got) != 0 {
+		t.Errorf("no values: status %d, forwarded %d", code, len(*got))
 	}
 }
